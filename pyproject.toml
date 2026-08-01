@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+# NOTE: "qrl-engine" is only the installable Python package name (PyPI/pip
+# identifier). The commercial/registry product name "QRL" is not yet locked
+# as a trademark -- do not treat this string as a naming decision.
+name = "qrl-engine"
+version = "0.1.0"
+description = "QRL -- verification-gated branded QR credential engine with a signed, revocable issuing registry (pre-patent-filing MVP)."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "Proprietary - All Rights Reserved" }
+authors = [{ name = "QRL" }]
+dynamic = ["dependencies"]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9.1",
+]
+
+[project.scripts]
+qrl-demo = "demo:main"
+
+[tool.setuptools]
+py-modules = ["app", "demo"]
+packages = ["qrl_engine"]
+
+# requirements.txt is the single source of truth for pinned dependency
+# versions (pulled from the real, currently-installed working environment --
+# see comment header in requirements.txt). Kept here only by reference so
+# versions are never duplicated/contradicted between the two files.
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }

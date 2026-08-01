@@ -6,3 +6,9 @@ scans.json
 server.log
 issuer_key.pem
 qrl_output.png
+.venv/
+.venv*/
+build/
+dist/
+*.egg-info/
+*.key
