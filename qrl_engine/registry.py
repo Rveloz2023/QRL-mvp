@@ -10,6 +10,8 @@ from typing import Optional
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives import serialization
 
+from . import security
+
 RESOLVER_BASE = "https://res.qrl.example/c/"
 
 
@@ -49,14 +51,12 @@ class Registry:
         return key
 
     def _load_store(self) -> dict:
-        if os.path.exists(self.store_path):
-            with open(self.store_path) as f:
-                return json.load(f)
-        return {}
+        # Stop-gap at-rest encryption (Fernet) until the Supabase migration;
+        # transparently reads legacy plaintext files too. See qrl_engine/security.py.
+        return security.load_encrypted_json(self.store_path, self.store_path + ".key", {})
 
     def _save_store(self) -> None:
-        with open(self.store_path, "w") as f:
-            json.dump(self._store, f, indent=2)
+        security.save_encrypted_json(self.store_path, self.store_path + ".key", self._store)
 
     def _sign(self, record: dict) -> str:
         return self._key.sign(_canonical(record)).hex()

@@ -1,18 +1,51 @@
 """QRL service: KYC-gated issuance + resolver + verification page + dashboard."""
 import os, io, time
 from flask import Flask, request, jsonify, send_file, abort, Response, redirect, render_template
+from flask_wtf import CSRFProtect
+from flask_wtf.csrf import CSRFError, generate_csrf
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
 from qrl_engine import Registry, generate_qrl
 from qrl_engine.engine import demo_logo
 from PIL import Image
 from qrl_engine.analytics import ScanLog
 from qrl_engine import kyc
+from qrl_engine import security
 
 BASE_URL = os.environ.get("BASE_URL", "http://127.0.0.1:8000")
 app = Flask(__name__)
+
+# SECRET_KEY backs both the CSRF token (session-bound) and Flask's session
+# cookie signing. Set QRL_SECRET_KEY in any real deployment.
+app.config["SECRET_KEY"] = os.environ.get("QRL_SECRET_KEY", "dev-secret-change-me-in-prod")
+
+# ---------- CSRF protection ----------
+# flask-wtf installed cleanly, so we use its CSRFProtect rather than a
+# hand-rolled token scheme. Protection is app-wide by default (covers every
+# POST/PUT/PATCH/DELETE route); we explicitly exempt the two JSON endpoints
+# that are meant to be called as a machine API (no browser session/cookie
+# involved, so classic CSRF — "browser silently rides along on ambient
+# cookie auth" — doesn't apply to them): /issue and /api/revoke. The
+# browser-facing flows (/register/start, /register/verify, /issue_form, and
+# the dashboard's Revoke form) all carry a real CSRF token.
+csrf = CSRFProtect(app)
+
+# ---------- rate limiting ----------
+# flask-limiter installed cleanly. In-memory storage is fine for the
+# single-process MVP; a real multi-worker/multi-instance deployment needs a
+# shared backend (e.g. Redis) via storage_uri, or limits won't be enforced
+# consistently across workers.
+limiter = Limiter(get_remote_address, app=app, default_limits=[], storage_uri="memory://")
+
 reg = Registry(store_path="registry.json", key_path="issuer_key.pem")
 log = ScanLog(path="scans.json")
 verifier = kyc.get_verifier()
 _images = {}
+
+
+@app.errorhandler(CSRFError)
+def handle_csrf_error(e):
+    return jsonify({"error": "CSRF validation failed: " + e.description}), 400
 
 
 def _png(img):
@@ -27,18 +60,31 @@ def _ago(ts):
 
 # ---------- KYC: two-step registrant verification ----------
 @app.post("/register/start")
+@limiter.limit("10 per minute")
 def register_start():
-    d = request.get_json(force=True)
-    out = verifier.start(d["contact"])
+    d = request.get_json(force=True, silent=True) or {}
+    try:
+        contact = security.sanitize_text(d.get("contact", ""), security.MAX_CONTACT_LEN,
+                                          "contact", required=True)
+    except security.ValidationError as e:
+        return jsonify({"error": str(e)}), 400
+    out = verifier.start(contact)
     return jsonify({"challenge_id": out["challenge_id"],
                     "method": verifier.method,
                     **({"demo_code": out["demo_code"]} if "demo_code" in out else {})})
 
 
 @app.post("/register/verify")
+@limiter.limit("10 per minute")
 def register_verify():
-    d = request.get_json(force=True)
-    contact = verifier.check(d["challenge_id"], d["code"])
+    d = request.get_json(force=True, silent=True) or {}
+    try:
+        challenge_id = security.sanitize_text(d.get("challenge_id", ""), security.MAX_CHALLENGE_ID_LEN,
+                                               "challenge_id", required=True)
+        code = security.sanitize_text(d.get("code", ""), security.MAX_CODE_LEN, "code", required=True)
+    except security.ValidationError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    contact = verifier.check(challenge_id, code)
     if not contact:
         return jsonify({"ok": False, "error": "verification failed"}), 401
     proof = kyc.issue_proof(contact, verifier.method)
@@ -47,17 +93,24 @@ def register_verify():
 
 # ---------- issuance (GATED) ----------
 @app.post("/issue")
+@csrf.exempt  # machine/API endpoint - no cookie/session ambient auth, CSRF N/A
+@limiter.limit("20 per hour")
 def issue():
-    d = request.get_json(force=True)
+    d = request.get_json(force=True, silent=True) or {}
     proof = kyc.verify_proof(d.get("kyc_proof", ""))
     if not proof:
         return jsonify({"error": "KYC required: obtain a kyc_proof via /register/start + /register/verify"}), 403
+    try:
+        entity = security.sanitize_text(d.get("entity", ""), security.MAX_ENTITY_LEN, "entity", required=True)
+        destination = security.validate_destination_url(d.get("destination", ""))
+        usage_modes = security.validate_usage_modes(d.get("usage_modes", ["verify"]))
+        assurance = security.validate_assurance(d.get("assurance", "Authentic"))
+    except security.ValidationError as e:
+        return jsonify({"error": str(e)}), 400
     verified = {"contact": kyc.mask(proof["c"]), "method": proof["m"], "at": int(time.time())}
-    code_id, _, record = reg.issue(d["entity"], d.get("destination", ""),
-                                   d.get("usage_modes", ["verify"]), d.get("assurance", "Authentic"),
-                                   verified=verified)
+    code_id, _, record = reg.issue(entity, destination, usage_modes, assurance, verified=verified)
     url = f"{BASE_URL}/c/{code_id}"
-    img, rep = generate_qrl(url, logo=demo_logo(d["entity"][:1].upper()))
+    img, rep = generate_qrl(url, logo=demo_logo(entity[:1].upper()))
     _images[code_id] = _png(img)
     return jsonify({"id": code_id, "resolver_url": url, "image_url": f"{BASE_URL}/qr/{code_id}.png",
                     "verified": verified,
@@ -77,6 +130,7 @@ def api_verify(code_id):
 
 
 @app.post("/api/revoke/<code_id>")
+@csrf.exempt  # machine/API endpoint (same reasoning as /issue).
 def api_revoke(code_id):
     return jsonify({"revoked": reg.revoke(code_id, request.args.get("reason", "revoked"))})
 
@@ -97,25 +151,28 @@ def intake():
 
 
 @app.post("/issue_form")
+@limiter.limit("20 per hour")
 def issue_form():
     proof = kyc.verify_proof(request.form.get("kyc_proof", ""))
     if not proof:
         return jsonify({"error": "Identity verification required before issuing."}), 403
-    entity = request.form.get("entity", "").strip()
-    if not entity:
-        return jsonify({"error": "Entity name required."}), 400
-    modes = [m for m in request.form.get("usage_modes", "verify").split(",") if m] or ["verify"]
-    assurance = request.form.get("assurance", "Authentic")
-    dest = request.form.get("destination", "")
+    try:
+        entity = security.sanitize_text(request.form.get("entity", ""), security.MAX_ENTITY_LEN,
+                                         "entity", required=True)
+        dest = security.validate_destination_url(request.form.get("destination", ""))
+        modes = security.validate_usage_modes(request.form.get("usage_modes", "verify"))
+        assurance = security.validate_assurance(request.form.get("assurance", "Authentic"))
+    except security.ValidationError as e:
+        return jsonify({"error": str(e)}), 400
     verified = {"contact": kyc.mask(proof["c"]), "method": proof["m"], "at": int(time.time())}
     code_id, _, record = reg.issue(entity, dest, modes, assurance, verified=verified)
     url = f"{BASE_URL}/c/{code_id}"
-    # use uploaded logo if provided, else a placeholder mark
+    # use uploaded logo if provided (validated as a real, size-capped PNG/JPEG), else a placeholder mark
     f = request.files.get("logo")
     try:
-        logo = Image.open(f.stream).convert("RGBA") if f and f.filename else demo_logo(entity[:1].upper())
-    except Exception:
-        logo = demo_logo(entity[:1].upper())
+        logo = security.validate_logo_file(f) or demo_logo(entity[:1].upper())
+    except security.ValidationError as e:
+        return jsonify({"error": str(e)}), 400
     img, rep = generate_qrl(url, logo=logo)
     _images[code_id] = _png(img)
     return jsonify({"id": code_id, "resolver_url": url, "image_url": f"{BASE_URL}/qr/{code_id}.png",
@@ -163,12 +220,16 @@ def _page(headline, color, sub, entity, assurance, detail, vinfo):
 @app.get("/dashboard")
 def dashboard():
     stats = log.stats()["by_code"]; rows = ""
+    csrf_token_value = generate_csrf()
     for cid, rec in reg._store.items():
         st = rec["status"]; color = "#0a7d33" if st == "active" else "#b00020"
         s = stats.get(cid, {"scans": 0, "last": 0, "mobile": 0})
         vinfo = rec.get("verified")
         vcell = f"{vinfo['contact']}<br><span style='color:#999;font-size:12px'>{vinfo['method']}</span>" if vinfo else "<span style='color:#b00020'>unverified</span>"
-        btn = (f"<form method=post action='/dash/revoke/{cid}' style='margin:0'><button style='background:#b00020;color:#fff;border:0;border-radius:6px;padding:6px 10px;cursor:pointer'>Revoke</button></form>" if st == "active" else "<span style='color:#999'>—</span>")
+        btn = (f"<form method=post action='/dash/revoke/{cid}' style='margin:0'>"
+               f"<input type=hidden name=csrf_token value='{csrf_token_value}'>"
+               f"<button style='background:#b00020;color:#fff;border:0;border-radius:6px;padding:6px 10px;cursor:pointer'>Revoke</button></form>"
+               if st == "active" else "<span style='color:#999'>—</span>")
         rows += (f"<tr><td><b>{rec['entity']}</b><br><span style='color:#999;font-size:12px'>{cid}</span></td>"
                  f"<td><span style='color:{color};font-weight:600'>{st}</span></td>"
                  f"<td>{rec['assurance']}</td><td>{vcell}</td>"

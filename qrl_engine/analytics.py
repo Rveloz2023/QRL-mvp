@@ -6,6 +6,8 @@ from __future__ import annotations
 import json, os, time, hashlib
 from typing import Optional
 
+from . import security
+
 _SALT = "qrl-mvp-demo-salt"  # rotate/secret in production
 
 
@@ -28,14 +30,12 @@ class ScanLog:
         self._events = self._load()
 
     def _load(self):
-        if os.path.exists(self.path):
-            with open(self.path) as f:
-                return json.load(f)
-        return []
+        # Stop-gap at-rest encryption (Fernet) until the Supabase migration;
+        # transparently reads legacy plaintext files too. See qrl_engine/security.py.
+        return security.load_encrypted_json(self.path, self.path + ".key", [])
 
     def _save(self):
-        with open(self.path, "w") as f:
-            json.dump(self._events, f)
+        security.save_encrypted_json(self.path, self.path + ".key", self._events)
 
     def log(self, code_id: str, ua: str = "", ip: str = "", result: str = "verified"):
         self._events.append({
