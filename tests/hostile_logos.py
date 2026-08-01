@@ -46,13 +46,13 @@ for pname, payload in PAYLOADS.items():
             rows.append((pname, lname, "REJECTED (fail-loud)", "-", 0.0, True))
 
 # ---- 2) decode cliff on the ECC the gate actually used (Q) ----
-base_q = _make_qr(PAYLOADS["short_url"], "Q")
+base_q, _n_q = _make_qr(PAYLOADS["short_url"], "Q")  # _make_qr returns (img, modules_count); unpack it
 cliff = [(cov, decode_image(_overlay_logo(base_q, LOGOS["simple_circle"], cov)) == PAYLOADS["short_url"])
          for cov in [c/100 for c in range(10, 75, 5)]]
 first_fail = next((c for c, ok in cliff if not ok), None)
 
 # ---- 3) decoder-flakiness finding: same overlays at ECC-H ----
-base_h = _make_qr(PAYLOADS["short_url"], "H")
+base_h, _n_h = _make_qr(PAYLOADS["short_url"], "H")  # _make_qr returns (img, modules_count); unpack it
 h_reads = sum(1 for cov in [0.1, 0.15, 0.2] if decode_image(_overlay_logo(base_h, LOGOS["simple_circle"], cov)) == PAYLOADS["short_url"])
 
 # ---- 4) fail-loud: force undecodable renderings, gate MUST raise ----

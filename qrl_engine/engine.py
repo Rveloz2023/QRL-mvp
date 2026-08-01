@@ -7,12 +7,27 @@ candidate both (a) clean and (b) under a stress transform (downscale + blur,
 simulating a phone camera at distance), and keeps the largest logo that passes
 BOTH — so the target 28% only ships when it's genuinely reliable, else it
 auto-backs off. Fails loud (LogoTooDifficult) if nothing safe is possible.
+
+DUAL-DECODER GATE: tests/hostile_logos.py documented that the single OpenCV
+decoder (decode_image) is flaky at ECC level "H" (0/3 successful reads on
+light logo overlays in a controlled test — see hostile_report.md). Trusting
+one decoder's "yes" as proof a code is really scannable is risky: a
+decoder-specific quirk could ship a code that reads fine to OpenCV but fails
+on the scanner engines real phones actually use. To close that gap, every
+acceptance decision in the gate (clean decode AND the stress/robustness
+decode) now requires BOTH an independent decoder (zxing-cpp, via
+decode_image_zxing) and the original OpenCV decoder (decode_image) to agree
+on the exact payload. Either decoder alone can veto a candidate; only mutual
+agreement passes. This is a strictly more conservative acceptance rule than
+the old single-decoder gate: it can only reject candidates the old gate would
+have shipped, never accept ones it would have rejected.
 """
 from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 import numpy as np
 import cv2
+import zxingcpp
 import qrcode
 from qrcode.constants import ERROR_CORRECT_L, ERROR_CORRECT_M, ERROR_CORRECT_Q, ERROR_CORRECT_H
 from PIL import Image, ImageDraw, ImageFilter
@@ -77,18 +92,43 @@ def _overlay_logo(qr_img, logo_img, coverage):
 
 
 def decode_image(img) -> Optional[str]:
+    """Primary decoder (OpenCV). Kept as-is for backward compatibility with
+    app.py / demo.py, which call this directly."""
     gray = cv2.cvtColor(np.array(img.convert("RGB")), cv2.COLOR_RGB2GRAY)
     data, _, _ = cv2.QRCodeDetector().detectAndDecode(gray)
     return data if data else None
 
 
+def decode_image_zxing(img) -> Optional[str]:
+    """Second, independent decoder (zxing-cpp). Used by the verification gate
+    as a cross-check on decode_image() — see module docstring."""
+    arr = np.array(img.convert("RGB"))
+    try:
+        results = zxingcpp.read_barcodes(arr)
+    except Exception:
+        return None
+    for r in results:
+        if getattr(r, "text", None):
+            return r.text
+    return None
+
+
+def _dual_decode_ok(img, payload) -> bool:
+    """The actual verification gate: a candidate only passes if BOTH
+    independent decoders (OpenCV and zxing-cpp) decode it back to the exact
+    payload. This is what closes the ECC-H flakiness gap documented in
+    hostile_report.md — a single decoder's success is no longer sufficient."""
+    return decode_image(img) == payload and decode_image_zxing(img) == payload
+
+
 def _stress_decode(img, payload) -> bool:
-    """Simulate a real capture: downscale to ~220px, blur, upscale, then decode."""
+    """Simulate a real capture: downscale to ~220px, blur, upscale, then
+    require BOTH decoders to still agree on the payload."""
     w, h = img.size
     small = img.convert("RGB").resize((220, 220))
     small = small.filter(ImageFilter.GaussianBlur(0.7))
     up = small.resize((w, h))
-    return decode_image(up) == payload
+    return _dual_decode_ok(up, payload)
 
 
 def generate_qrl(payload, logo=None, target_coverage=HOUSE_COVERAGE,
@@ -100,10 +140,9 @@ def generate_qrl(payload, logo=None, target_coverage=HOUSE_COVERAGE,
         if brand_finders == "navy":
             img = _navy_finders(img, n)
         attempts += 1
-        dec = decode_image(img)
-        if dec != payload:
+        if not _dual_decode_ok(img, payload):                    # dual-decoder gate
             raise LogoTooDifficult("Base QR failed self-decode.")
-        return img, DecodeReport(True, dec, "M", 0.0, True, attempts, True, brand_finders)
+        return img, DecodeReport(True, payload, "M", 0.0, True, attempts, True, brand_finders)
 
     best = None
     for ecc_level in ("H", "Q", "M"):
@@ -114,7 +153,7 @@ def generate_qrl(payload, logo=None, target_coverage=HOUSE_COVERAGE,
         for cov in [c/100 for c in range(6, 60, 2)]:
             cand = _overlay_logo(base, logo, cov)
             attempts += 1
-            clean_ok = decode_image(cand) == payload            # the gate
+            clean_ok = _dual_decode_ok(cand, payload)            # the gate: BOTH decoders must agree
             robust_ok = (not robust) or (_stress_decode(cand, payload) if clean_ok else False)
             if clean_ok and robust_ok:
                 last_ok, last_cov = cand, cov
