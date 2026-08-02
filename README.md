@@ -16,9 +16,27 @@ signed, revocable issuing registry. The defensible core from the strategy plan.
   raises LogoTooDifficult rather than ship a broken code.
 - Signed governing record (Ed25519): tampering fails verification; a copied ID or
   edited store cannot be forged.
-- Three verbs: authenticate / authorize / verify.
-- Real-time revocation: flip status; next verify() reports revoked with no change
-  to the deployed code.
+- Three DISTINCT protocols behind the three usage verbs (not one check with
+  three labels -- see `qrl_engine/registry.py`, tested end-to-end in
+  `tests/test_protocols.py`):
+    - **verify(code_id)** -- stateless "is this a genuine, active credential?"
+      read. What the public resolver page (`/c/<code_id>`) shows anyone who
+      scans the code.
+    - **authorize(code_id, action)** -- same base validity check, PLUS a scope
+      check against the credential's signed `authorized_actions` list. A
+      valid, active, genuine credential is still denied if the requested
+      action isn't in its scope, or if it never declared "authorize" as a
+      usage mode. Real authoriZation, not just authentication.
+    - **authenticate(code_id)** -- a two-step challenge-response protocol
+      (`authenticate_start` issues a short-lived, single-use, HMAC-signed
+      token; `authenticate_check` redeems it), structurally different from
+      the other two single-call reads. Proves a live round trip against this
+      specific code_id happened just now, exactly once -- a stale, guessed,
+      or replayed code_id/token can't pass. (Honest scope: this proves
+      single-use freshness, not yet full physical-possession/device-binding
+      proof -- see the module docstring in `registry.py`.)
+- Real-time revocation: flip status; every protocol above reports revoked
+  immediately, with no change to the deployed code.
 
 ## Quickstart
 
@@ -56,6 +74,20 @@ Schema: `credentials` (the signed/revocable governing records) and
 scoped to exactly what this service needs (select/insert on both, update on
 `credentials` for revocation, no delete). See `qrl_engine/supabase_store.py`
 for the security tradeoff notes on using an anon key from a trusted backend.
+
+**⚠ Migration required before deploying the authorize/authenticate protocol
+work against a live Supabase project:** the `authorized_actions` field added
+for the `authorize()` protocol will break issuance and revocation against
+Supabase (PostgREST rejects an upsert naming a column the table doesn't
+have) until this runs against the real project:
+
+    ALTER TABLE credentials
+      ADD COLUMN IF NOT EXISTS authorized_actions jsonb DEFAULT '[]'::jsonb;
+
+Not applied from this build environment (Supabase's REST/management API is
+outside this sandbox's network allowlist, same limitation as the network
+note below) -- run it yourself before flipping `SUPABASE_URL`/`SUPABASE_KEY`
+on for a deployment that uses `authorize()`.
 
 **Honest limitation:** this sandbox's outbound network is allowlisted and
 does not permit reaching `*.supabase.co` (confirmed via a direct proxy test:
@@ -99,11 +131,15 @@ evaluation and not locked.
       kyc.py                  Registrant identity-verification gate
       security.py              Input validation, at-rest encryption, admin auth
       supabase_store.py        Supabase (PostgREST) storage backend
+      challenge_store.py        Single-use nonce tracking for authenticate()
     tests/
       test_qrl.py              Pytest suite (gate + registry lifecycle)
       test_dual_decoder.py     2nd-decoder gate tests
       test_security.py        CSRF / rate-limit / validation / admin-auth tests
       test_supabase_store.py  Supabase integration tests (against a local mock)
+      test_rate_limit_redis.py Redis-backed rate-limit storage tests
+      test_protocols.py        authenticate/authorize/verify protocol tests
+      test_challenge_store.py  Single-use nonce store tests (memory + Redis)
       hostile_logos.py          Hostile-logo stress harness
     mockups/                  Design/branding reference assets
     pyproject.toml            Packaging metadata (installable via `pip install -e .`)
@@ -125,9 +161,31 @@ evaluation and not locked.
   gap in OpenCV alone at ECC level H. Real-phone low-light camera testing has
   still not been done; everything so far is simulated (downscale+blur stress
   test) or desktop-decoder-verified.
-- CSRF (Flask-WTF), rate limiting (Flask-Limiter, in-memory — needs Redis for
-  a real multi-worker deploy), input validation, and admin auth on
-  `/dashboard`/`/api/revoke` are all implemented. Not yet done: real HTTPS
-  deploy, KMS-backed encryption, Redis-backed rate limiting.
-- Packaging (`pyproject.toml`, `Makefile`, pinned deps) is Phase 1
-  deploy-readiness only — it does not change engine/registry/KYC/app logic.
+- CSRF (Flask-WTF), rate limiting (Flask-Limiter), input validation, and admin
+  auth on `/dashboard`/`/api/revoke` are all implemented. Rate limiting
+  defaults to in-memory storage (fine for a single process) but now supports
+  a shared Redis backend for real multi-worker deploys via the
+  `RATELIMIT_STORAGE_URI` env var (e.g. `redis://host:6379/0`) — see
+  `app.py`. Verified against a real (not mocked) `limits`/flask-limiter code
+  path, including the Lua scripting it depends on, using an in-process
+  fakeredis instance (`tests/test_rate_limit_redis.py`); **not yet verified
+  against a live production Redis** (no Redis server available in the build
+  sandbox — same honest gap as the Supabase network path below). Not yet
+  done: real HTTPS deploy, KMS-backed encryption.
+- authenticate/authorize/verify are three distinct protocols, not one check
+  with three labels (see "Demonstrates" above). The authenticate protocol's
+  single-use replay protection has the exact same multi-worker caveat as
+  rate limiting: in-memory by default (fine for one process), shared via
+  `CHALLENGE_STORAGE_URI=redis://...` for real multi-worker deploys (see
+  `qrl_engine/challenge_store.py`), verified against fakeredis the same way.
+  `QRL_AUTHN_SECRET` signs authenticate challenge tokens — set it in any
+  real deployment (separate from `QRL_KYC_SECRET`, on purpose: distinct
+  protocols use distinct key material). authenticate proves single-use
+  freshness of a round trip against a code_id; it does not yet prove
+  physical possession of the printed/displayed code itself (would need the
+  challenge embedded in the code's own payload, or device binding — future
+  work, noted in `registry.py`'s module docstring).
+- Packaging (`pyproject.toml`, `Makefile`, pinned deps, `Dockerfile`,
+  `Procfile`) is Phase 1 deploy-readiness only — it does not change
+  engine/registry/KYC/app logic. No live deployment has been done (no cloud
+  hosting credentials available in this environment).

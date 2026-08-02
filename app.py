@@ -32,11 +32,17 @@ app.config["SECRET_KEY"] = os.environ.get("QRL_SECRET_KEY", "dev-secret-change-m
 csrf = CSRFProtect(app)
 
 # ---------- rate limiting ----------
-# flask-limiter installed cleanly. In-memory storage is fine for the
-# single-process MVP; a real multi-worker/multi-instance deployment needs a
-# shared backend (e.g. Redis) via storage_uri, or limits won't be enforced
-# consistently across workers.
-limiter = Limiter(get_remote_address, app=app, default_limits=[], storage_uri="memory://")
+# In-memory storage (the default) is fine for a single-process run, but a
+# real multi-worker/multi-instance deployment needs a shared backend or
+# limits won't be enforced consistently across workers -- one worker's
+# counter knows nothing about another's. Set RATELIMIT_STORAGE_URI to a
+# redis:// URL in that kind of deployment (e.g.
+# "redis://localhost:6379/0"); if unset, behavior is unchanged from before
+# (in-memory, single-process only). See tests/test_rate_limit_redis.py for a
+# real (not mocked) verification that two independent Limiter instances
+# pointed at the same Redis-compatible backend share their counters.
+RATELIMIT_STORAGE_URI = os.environ.get("RATELIMIT_STORAGE_URI", "memory://")
+limiter = Limiter(get_remote_address, app=app, default_limits=[], storage_uri=RATELIMIT_STORAGE_URI)
 
 reg = Registry(store_path="registry.json", key_path="issuer_key.pem")
 log = ScanLog(path="scans.json")
@@ -123,10 +129,12 @@ def issue():
         destination = security.validate_destination_url(d.get("destination", ""))
         usage_modes = security.validate_usage_modes(d.get("usage_modes", ["verify"]))
         assurance = security.validate_assurance(d.get("assurance", "Authentic"))
+        authorized_actions = security.validate_authorized_actions(d.get("authorized_actions", []))
     except security.ValidationError as e:
         return jsonify({"error": str(e)}), 400
     verified = {"contact": kyc.mask(proof["c"]), "method": proof["m"], "at": int(time.time())}
-    code_id, _, record = reg.issue(entity, destination, usage_modes, assurance, verified=verified)
+    code_id, _, record = reg.issue(entity, destination, usage_modes, assurance, verified=verified,
+                                    authorized_actions=authorized_actions)
     url = f"{BASE_URL}/c/{code_id}"
     img, rep = generate_qrl(url, logo=demo_logo(entity[:1].upper()))
     _images[code_id] = _png(img)
@@ -145,6 +153,50 @@ def qr_png(code_id):
 @app.get("/api/verify/<code_id>")
 def api_verify(code_id):
     return jsonify(reg.verify(code_id).__dict__)
+
+
+# ---------- authorize protocol: scope-gated action check ----------
+@app.post("/api/authorize/<code_id>")
+@csrf.exempt  # machine/API endpoint - same reasoning as /issue and /api/verify.
+@limiter.limit("30 per minute")
+def api_authorize(code_id):
+    d = request.get_json(force=True, silent=True) or {}
+    try:
+        action = security.sanitize_text(d.get("action", ""), security.MAX_ACTION_LEN,
+                                         "action", required=True)
+    except security.ValidationError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    result = reg.authorize(code_id, action)
+    log.log(code_id, request.headers.get("User-Agent", ""), request.remote_addr or "",
+            f"authorize:{result.reason}")
+    return jsonify(result.__dict__)
+
+
+# ---------- authenticate protocol: challenge-response / proof-of-possession ----------
+@app.post("/api/authenticate/start/<code_id>")
+@csrf.exempt
+@limiter.limit("30 per minute")
+def api_authenticate_start(code_id):
+    challenge = reg.authenticate_start(code_id)
+    if challenge is None:
+        return jsonify({"error": "unknown code, or this credential does not support authenticate"}), 404
+    return jsonify(challenge)
+
+
+@app.post("/api/authenticate/check/<code_id>")
+@csrf.exempt
+@limiter.limit("30 per minute")
+def api_authenticate_check(code_id):
+    d = request.get_json(force=True, silent=True) or {}
+    try:
+        challenge_id = security.sanitize_text(d.get("challenge_id", ""), security.MAX_CHALLENGE_TOKEN_LEN,
+                                               "challenge_id", required=True)
+    except security.ValidationError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    result = reg.authenticate_check(code_id, challenge_id)
+    log.log(code_id, request.headers.get("User-Agent", ""), request.remote_addr or "",
+            f"authenticate:{result.reason}")
+    return jsonify(result.__dict__)
 
 
 @app.post("/api/revoke/<code_id>")
@@ -182,10 +234,12 @@ def issue_form():
         dest = security.validate_destination_url(request.form.get("destination", ""))
         modes = security.validate_usage_modes(request.form.get("usage_modes", "verify"))
         assurance = security.validate_assurance(request.form.get("assurance", "Authentic"))
+        authorized_actions = security.validate_authorized_actions(request.form.get("authorized_actions", ""))
     except security.ValidationError as e:
         return jsonify({"error": str(e)}), 400
     verified = {"contact": kyc.mask(proof["c"]), "method": proof["m"], "at": int(time.time())}
-    code_id, _, record = reg.issue(entity, dest, modes, assurance, verified=verified)
+    code_id, _, record = reg.issue(entity, dest, modes, assurance, verified=verified,
+                                    authorized_actions=authorized_actions)
     url = f"{BASE_URL}/c/{code_id}"
     # use uploaded logo if provided (validated as a real, size-capped PNG/JPEG), else a placeholder mark
     f = request.files.get("logo")

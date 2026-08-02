@@ -48,6 +48,12 @@ MAX_DESTINATION_LEN = 2048
 MAX_GENERIC_TEXT_LEN = 500
 MAX_CODE_LEN = 16
 MAX_CHALLENGE_ID_LEN = 64
+MAX_ACTION_LEN = 100
+# The authenticate-protocol challenge token (registry.py: _challenge_token)
+# is an HMAC-signed blob, longer than the short KYC challenge_id above --
+# generous headroom over the ~165-char tokens actually produced today so a
+# future field addition to the signed body doesn't need this bumped too.
+MAX_CHALLENGE_TOKEN_LEN = 512
 
 MAX_LOGO_BYTES = 5 * 1024 * 1024  # 5MB
 ALLOWED_LOGO_CONTENT_TYPES = {"image/png", "image/jpeg", "image/jpg"}
@@ -98,6 +104,26 @@ def validate_usage_modes(modes) -> list:
         modes = [m.strip() for m in modes.split(",") if m.strip()]
     modes = [m for m in (modes or []) if m in ALLOWED_USAGE_MODES]
     return modes or ["verify"]
+
+
+MAX_AUTHORIZED_ACTIONS = 20
+
+
+def validate_authorized_actions(actions) -> list:
+    """Sanitize the scope list for the authorize() protocol. Unlike
+    validate_usage_modes, this is intentionally NOT restricted to a fixed
+    allowlist -- the whole point is that each issuer defines their own
+    action vocabulary ("entry", "payment", "access:door-3", ...). Still
+    length- and count-capped, and control characters stripped, same as any
+    other free text that ends up in a signed record."""
+    if isinstance(actions, str):
+        actions = [a.strip() for a in actions.split(",") if a.strip()]
+    out = []
+    for a in (actions or [])[:MAX_AUTHORIZED_ACTIONS]:
+        a = sanitize_text(a, MAX_ACTION_LEN, "authorized action")
+        if a:
+            out.append(a)
+    return out
 
 
 def validate_assurance(tier) -> str:

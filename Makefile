@@ -10,7 +10,7 @@
 VENV := .venv
 PY := $(VENV)/bin/python
 
-.PHONY: install test demo run clean
+.PHONY: install test demo run clean docker-build docker-run
 
 install:
 	python3 -m venv --system-site-packages --without-pip $(VENV)
@@ -24,6 +24,20 @@ demo:
 
 run:
 	$(PY) app.py
+
+# Container build/run -- untested in the environment that authored this
+# Makefile (no Docker daemon available there); the equivalent gunicorn
+# command the image's CMD runs was smoke-tested directly instead (starts,
+# serves /, enforces admin auth on /dashboard). Verify `docker build` itself
+# works wherever Docker actually is available before relying on it.
+docker-build:
+	docker build -t qrl-mvp:local .
+
+docker-run:
+	docker run --rm -p 8000:8000 \
+		-e QRL_SECRET_KEY=$${QRL_SECRET_KEY:-dev-secret-change-me-in-prod} \
+		-e ADMIN_PASSWORD=$${ADMIN_PASSWORD:?set ADMIN_PASSWORD} \
+		qrl-mvp:local
 
 clean:
 	-rm -rf build dist *.egg-info qrl_engine.egg-info
