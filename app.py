@@ -1,5 +1,6 @@
 """QRL service: KYC-gated issuance + resolver + verification page + dashboard."""
 import os, io, time
+from functools import wraps
 from flask import Flask, request, jsonify, send_file, abort, Response, redirect, render_template
 from flask_wtf import CSRFProtect
 from flask_wtf.csrf import CSRFError, generate_csrf
@@ -46,6 +47,23 @@ _images = {}
 @app.errorhandler(CSRFError)
 def handle_csrf_error(e):
     return jsonify({"error": "CSRF validation failed: " + e.description}), 400
+
+
+def require_admin(view):
+    """Gate a founder-only route behind HTTP Basic Auth. Was previously
+    completely unauthenticated on /dashboard and /api/revoke -- a real,
+    flagged gap. See qrl_engine.security.check_admin_auth for the
+    credential source (ADMIN_USER/ADMIN_PASSWORD env vars, or a randomly
+    generated per-process password printed to the server log)."""
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not security.check_admin_auth(request.authorization):
+            return Response(
+                "Admin credentials required.", status=401,
+                headers={"WWW-Authenticate": 'Basic realm="QRL admin"'},
+            )
+        return view(*args, **kwargs)
+    return wrapped
 
 
 def _png(img):
@@ -131,11 +149,13 @@ def api_verify(code_id):
 
 @app.post("/api/revoke/<code_id>")
 @csrf.exempt  # machine/API endpoint (same reasoning as /issue).
+@require_admin
 def api_revoke(code_id):
     return jsonify({"revoked": reg.revoke(code_id, request.args.get("reason", "revoked"))})
 
 
 @app.post("/dash/revoke/<code_id>")
+@require_admin
 def dash_revoke(code_id):
     reg.revoke(code_id, "revoked via dashboard"); return redirect("/dashboard")
 
@@ -218,6 +238,7 @@ def _page(headline, color, sub, entity, assurance, detail, vinfo):
 
 
 @app.get("/dashboard")
+@require_admin
 def dashboard():
     stats = log.stats()["by_code"]; rows = ""
     csrf_token_value = generate_csrf()

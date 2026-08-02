@@ -7,8 +7,10 @@ Run: PYTHONPATH=. python -m pytest tests/test_security.py -v
 """
 from __future__ import annotations
 
+import base64
 import io
 import json
+import os
 import re
 
 import pytest
@@ -218,6 +220,101 @@ def test_fake_image_with_spoofed_png_extension_is_rejected(client):
     )
     assert r.status_code == 400, r.get_data(as_text=True)
     assert "logo" in r.get_json().get("error", "").lower()
+
+
+# ---------------------------------------------------------------------------
+# 5. Admin auth on /dashboard, /api/revoke, /dash/revoke
+#    (previously these had NO authentication at all -- a real, flagged gap)
+# ---------------------------------------------------------------------------
+
+_ADMIN_USER = "test-admin"
+_ADMIN_PASS = "test-admin-password-123"
+
+
+def _basic_auth_header(user, password):
+    token = base64.b64encode(f"{user}:{password}".encode()).decode()
+    return {"Authorization": f"Basic {token}"}
+
+
+@pytest.fixture
+def admin_env(monkeypatch):
+    """Pin admin credentials to known values for the duration of a test,
+    instead of relying on the randomly-generated per-process fallback."""
+    monkeypatch.setenv("ADMIN_USER", _ADMIN_USER)
+    monkeypatch.setenv("ADMIN_PASSWORD", _ADMIN_PASS)
+    yield
+
+
+def test_dashboard_without_auth_is_rejected(client, admin_env):
+    r = client.get("/dashboard")
+    assert r.status_code == 401
+    assert "WWW-Authenticate" in r.headers
+
+
+def test_dashboard_with_wrong_credentials_is_rejected(client, admin_env):
+    r = client.get("/dashboard", headers=_basic_auth_header(_ADMIN_USER, "wrong-password"))
+    assert r.status_code == 401
+
+
+def test_dashboard_with_wrong_username_is_rejected(client, admin_env):
+    r = client.get("/dashboard", headers=_basic_auth_header("not-the-admin", _ADMIN_PASS))
+    assert r.status_code == 401
+
+
+def test_dashboard_with_correct_credentials_succeeds(client, admin_env):
+    r = client.get("/dashboard", headers=_basic_auth_header(_ADMIN_USER, _ADMIN_PASS))
+    assert r.status_code == 200
+    assert b"Issuer dashboard" in r.data
+
+
+def test_api_revoke_without_auth_is_rejected(client, admin_env):
+    # Even a nonexistent code_id must be rejected at the auth layer, before
+    # any registry lookup happens.
+    r = client.post("/api/revoke/does-not-exist")
+    assert r.status_code == 401
+
+
+def test_dash_revoke_without_auth_is_rejected(client, admin_env):
+    # /dash/revoke is a browser-form POST, so it's CSRF-protected too; supply
+    # a valid CSRF token so this test isolates the *admin-auth* gate
+    # specifically (without it, CSRFProtect's before_request hook rejects
+    # the request with 400 before it ever reaches the auth check -- that's
+    # correct layering, just not what this test is checking).
+    token = _csrf_token(client)
+    r = client.post("/dash/revoke/does-not-exist", data={"csrf_token": token})
+    assert r.status_code == 401
+
+
+def test_api_revoke_with_correct_credentials_actually_revokes(client, admin_env):
+    # Issue a real credential through the normal KYC-gated flow, then prove
+    # an authenticated admin can revoke it and an unauthenticated caller can't.
+    token = _csrf_token(client)
+    proof = _get_kyc_proof(client, token, "admin-revoke-test@example.com")
+    r = client.post(
+        "/issue_form",
+        data={
+            "csrf_token": token,
+            "kyc_proof": proof,
+            "entity": "RevokeMeCo",
+            "destination": "https://example.com/ok",
+        },
+    )
+    assert r.status_code == 200, r.get_data(as_text=True)
+    code_id = r.get_json()["id"]
+
+    # unauthenticated revoke attempt must fail
+    r = client.post(f"/api/revoke/{code_id}")
+    assert r.status_code == 401
+
+    # authenticated revoke succeeds
+    r = client.post(f"/api/revoke/{code_id}", headers=_basic_auth_header(_ADMIN_USER, _ADMIN_PASS))
+    assert r.status_code == 200
+    assert r.get_json()["revoked"] is True
+
+    # and the resolver now shows it as revoked (public route, no auth needed)
+    r = client.get(f"/c/{code_id}")
+    assert r.status_code == 200
+    assert b"NOT valid" in r.data
 
 
 def test_real_png_logo_is_accepted(client):

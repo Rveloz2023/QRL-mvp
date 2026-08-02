@@ -14,10 +14,13 @@ encryption story — see the module docstring notes on that near the bottom.
 """
 from __future__ import annotations
 
+import hmac
 import io
 import json
 import os
 import re
+import secrets
+import sys
 from urllib.parse import urlparse
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -194,3 +197,64 @@ def save_encrypted_json(path: str, key_path: str, data) -> None:
     raw = json.dumps(data, indent=2).encode()
     with open(path, "wb") as f:
         f.write(fernet.encrypt(raw))
+
+
+# ---------------------------------------------------------------------------
+# Admin authentication for founder-only routes (/dashboard, revocation)
+#
+# Previously /dashboard and /api/revoke had NO authentication at all -- a
+# real, flagged gap (anyone who found the URL could see every registrant's
+# masked contact info and revoke live credentials). This is a minimal,
+# dependency-free HTTP Basic Auth gate. It is intentionally simple: for a
+# single-founder MVP this is proportionate; a real multi-admin deployment
+# should replace it with proper session-based auth + roles, likely as part
+# of the Supabase migration (Supabase Auth).
+#
+# Credentials come from env vars ADMIN_USER / ADMIN_PASSWORD. If
+# ADMIN_PASSWORD isn't set (e.g. first local run), a random one is generated
+# for this process's lifetime and printed loudly to stdout/stderr so it's
+# visible in the server log -- NOT silently defaulted to something guessable
+# like "admin/admin".
+# ---------------------------------------------------------------------------
+
+ADMIN_USER_ENV = "ADMIN_USER"
+ADMIN_PASSWORD_ENV = "ADMIN_PASSWORD"
+
+_generated_admin_password = None  # cached so repeated calls in one process are stable
+
+
+def get_admin_credentials():
+    """Returns (username, password). Reads from env vars; generates and
+    loudly prints a random password once per process if ADMIN_PASSWORD is
+    unset, rather than defaulting to a guessable value."""
+    global _generated_admin_password
+    user = os.environ.get(ADMIN_USER_ENV, "admin")
+    password = os.environ.get(ADMIN_PASSWORD_ENV)
+    if password:
+        return user, password
+    if _generated_admin_password is None:
+        _generated_admin_password = secrets.token_urlsafe(12)
+        banner = (
+            "\n" + "=" * 64 +
+            "\nQRL ADMIN CREDENTIALS (no ADMIN_PASSWORD env var set)\n"
+            f"  user:     {user}\n"
+            f"  password: {_generated_admin_password}\n"
+            "This password is generated fresh each process start and will\n"
+            "change on restart. Set ADMIN_USER / ADMIN_PASSWORD env vars for\n"
+            "a stable login in any deployment that isn't a throwaway local run.\n"
+            + "=" * 64 + "\n"
+        )
+        print(banner, file=sys.stderr)
+    return user, _generated_admin_password
+
+
+def check_admin_auth(auth) -> bool:
+    """auth is a werkzeug Authorization object (request.authorization) or
+    None. Uses constant-time comparison to avoid timing side-channels on
+    the credential check."""
+    if auth is None or not auth.username or auth.password is None:
+        return False
+    expected_user, expected_password = get_admin_credentials()
+    user_ok = hmac.compare_digest(auth.username, expected_user)
+    pass_ok = hmac.compare_digest(auth.password, expected_password)
+    return user_ok and pass_ok

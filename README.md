@@ -41,6 +41,13 @@ Equivalent manual steps, if you'd rather not use `make`:
 `pip install -e .` also registers a `qrl-demo` console script (see
 `pyproject.toml`) that runs the same end-to-end walkthrough as `python demo.py`.
 
+### Admin auth
+`/dashboard`, `/api/revoke/<id>`, and `/dash/revoke/<id>` require HTTP Basic
+Auth. Set `ADMIN_USER` / `ADMIN_PASSWORD` env vars for a stable login; if
+`ADMIN_PASSWORD` is unset, a random password is generated per process start
+and printed to stderr/the server log (not silently defaulted to something
+guessable).
+
 Dependency versions are pinned in `requirements.txt` — pulled from a real,
 verified-working install (`pip show` / `pip freeze`), not guessed.
 `pyproject.toml` reads that file for its dependency list, so there is a single
@@ -76,10 +83,18 @@ evaluation and not locked.
 - Branding = contrast-guarded center overlay at high ECC. Deeper logo-derived
   per-module synthesis (Stage C) is future work; swaps into engine._overlay_logo
   without touching the gate/registry/revocation.
-- Registry storage = local JSON. Phase 1+ swaps for Postgres/Supabase behind the
-  same interface; add auth, registrant KYC (Twilio Verify), HTTP resolver /c/<id>.
-- Decoding uses OpenCV. Before any pilot: add a 2nd independent decoder + real
-  phone low-light camera tests.
-- No `pyproject.toml`/packaging existed before this pass; this is Phase 1
-  deploy-readiness only (installability, pinned deps, a Makefile) — it does not
-  change any engine, registry, KYC, or app logic.
+- Registry storage = local JSON, Fernet-encrypted at rest as a stop-gap (see
+  `qrl_engine/security.py`). Phase 1+ swaps for Postgres/Supabase behind the
+  same interface, with real KMS-backed encryption and registrant KYC via
+  Twilio Verify (adapter already exists, just needs live credentials).
+- Decoding: OpenCV **and** zxing-cpp, required to agree before a candidate is
+  accepted (`qrl_engine/engine.py`) — this closed a previously-proven flakiness
+  gap in OpenCV alone at ECC level H. Real-phone low-light camera testing has
+  still not been done; everything so far is simulated (downscale+blur stress
+  test) or desktop-decoder-verified.
+- CSRF (Flask-WTF), rate limiting (Flask-Limiter, in-memory — needs Redis for
+  a real multi-worker deploy), input validation, and admin auth on
+  `/dashboard`/`/api/revoke` are all implemented. Not yet done: real HTTPS
+  deploy, KMS-backed encryption, Redis-backed rate limiting.
+- Packaging (`pyproject.toml`, `Makefile`, pinned deps) is Phase 1
+  deploy-readiness only — it does not change engine/registry/KYC/app logic.
