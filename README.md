@@ -41,6 +41,32 @@ Equivalent manual steps, if you'd rather not use `make`:
 `pip install -e .` also registers a `qrl-demo` console script (see
 `pyproject.toml`) that runs the same end-to-end walkthrough as `python demo.py`.
 
+### Supabase (registry + scan storage)
+`qrl_engine/registry.py` and `qrl_engine/analytics.py` use a real Supabase
+Postgres project (via direct PostgREST REST calls, no `supabase-py`
+dependency) when `SUPABASE_URL` and `SUPABASE_KEY` env vars are both set;
+otherwise they transparently fall back to the local Fernet-encrypted JSON
+stop-gap, so nothing breaks in a plain local run or in tests.
+
+    export SUPABASE_URL="https://<project-ref>.supabase.co"
+    export SUPABASE_KEY="<anon/publishable key>"
+
+Schema: `credentials` (the signed/revocable governing records) and
+`scan_events` (privacy-minimized scan log), both RLS-enabled with policies
+scoped to exactly what this service needs (select/insert on both, update on
+`credentials` for revocation, no delete). See `qrl_engine/supabase_store.py`
+for the security tradeoff notes on using an anon key from a trusted backend.
+
+**Honest limitation:** this sandbox's outbound network is allowlisted and
+does not permit reaching `*.supabase.co` (confirmed via a direct proxy test:
+`403 blocked-by-allowlist`). The schema is live and verified in the real
+project (via the Supabase management API), and the integration code is
+tested against a local mock server that speaks the same PostgREST protocol
+(`tests/test_supabase_store.py`) — but a live network round-trip against the
+real project has NOT been verified from this environment. It will work from
+any normal deployment with unrestricted outbound HTTPS; confirming that is
+part of the still-pending "deploy public HTTPS URL" checklist item.
+
 ### Admin auth
 `/dashboard`, `/api/revoke/<id>`, and `/dash/revoke/<id>` require HTTP Basic
 Auth. Set `ADMIN_USER` / `ADMIN_PASSWORD` env vars for a stable login; if
@@ -71,8 +97,13 @@ evaluation and not locked.
       registry.py             Signed (Ed25519), revocable credential registry
       analytics.py            Scan logging
       kyc.py                  Registrant identity-verification gate
+      security.py              Input validation, at-rest encryption, admin auth
+      supabase_store.py        Supabase (PostgREST) storage backend
     tests/
       test_qrl.py              Pytest suite (gate + registry lifecycle)
+      test_dual_decoder.py     2nd-decoder gate tests
+      test_security.py        CSRF / rate-limit / validation / admin-auth tests
+      test_supabase_store.py  Supabase integration tests (against a local mock)
       hostile_logos.py          Hostile-logo stress harness
     mockups/                  Design/branding reference assets
     pyproject.toml            Packaging metadata (installable via `pip install -e .`)
@@ -83,10 +114,12 @@ evaluation and not locked.
 - Branding = contrast-guarded center overlay at high ECC. Deeper logo-derived
   per-module synthesis (Stage C) is future work; swaps into engine._overlay_logo
   without touching the gate/registry/revocation.
-- Registry storage = local JSON, Fernet-encrypted at rest as a stop-gap (see
-  `qrl_engine/security.py`). Phase 1+ swaps for Postgres/Supabase behind the
-  same interface, with real KMS-backed encryption and registrant KYC via
-  Twilio Verify (adapter already exists, just needs live credentials).
+- Registry storage: real Supabase Postgres when `SUPABASE_URL`/`SUPABASE_KEY`
+  are set (see "Supabase" section above), local Fernet-encrypted JSON
+  otherwise. The Supabase network path is schema-verified and
+  mock-server-tested but not yet live-round-trip-tested (sandbox network
+  restriction, see above). Registrant KYC via Twilio Verify (adapter already
+  exists, just needs live credentials) is still pending.
 - Decoding: OpenCV **and** zxing-cpp, required to agree before a candidate is
   accepted (`qrl_engine/engine.py`) — this closed a previously-proven flakiness
   gap in OpenCV alone at ECC level H. Real-phone low-light camera testing has
