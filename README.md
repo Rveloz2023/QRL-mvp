@@ -67,27 +67,42 @@ otherwise they transparently fall back to the local Fernet-encrypted JSON
 stop-gap, so nothing breaks in a plain local run or in tests.
 
     export SUPABASE_URL="https://<project-ref>.supabase.co"
-    export SUPABASE_KEY="<anon/publishable key>"
+    export SUPABASE_KEY="<legacy anon JWT key -- see note below on key format>"
+
+**Dedicated project, not shared.** QRL has its own Supabase project
+(`qrl-registry`, org `Rveloz2023's Org`, region `us-east-2`), separate from
+any other app. It previously lived in a shared project alongside an
+unrelated app's tables (`profiles`, `clients`, `subscriptions`, `devices`,
+`alerts`, `scan_reports`, `assignments`) -- moved out deliberately, while
+both QRL tables still had 0 rows, to avoid mixing a patent-pending
+credential registry's blast radius (RLS policies, service-role key,
+billing/admin boundary) with an unrelated app's. See git history around the
+"move QRL to a dedicated Supabase project" commit for the full reasoning.
 
 Schema: `credentials` (the signed/revocable governing records) and
 `scan_events` (privacy-minimized scan log), both RLS-enabled with policies
-scoped to exactly what this service needs (select/insert on both, update on
-`credentials` for revocation, no delete). See `qrl_engine/supabase_store.py`
-for the security tradeoff notes on using an anon key from a trusted backend.
+scoped to exactly what this service needs -- `anon` role granted `select`
+and `insert` on both tables, plus `update` on `credentials` (for
+revocation), no `delete` policy on either (confirmed via `pg_policies`, not
+assumed). See `qrl_engine/supabase_store.py` for the security tradeoff
+notes on using an anon key from a trusted backend.
 
-**⚠ Migration required before deploying the authorize/authenticate protocol
-work against a live Supabase project:** the `authorized_actions` field added
-for the `authorize()` protocol will break issuance and revocation against
-Supabase (PostgREST rejects an upsert naming a column the table doesn't
-have) until this runs against the real project:
+**Key format matters:** `supabase_store.py`'s `_headers()` sends the same
+`SUPABASE_KEY` value as both the `apikey` header and `Authorization: Bearer
+<key>`. The `Bearer` path requires Supabase to parse it as a JWT to derive
+the `anon` role for RLS -- so this must be the **legacy JWT-format anon
+key** (starts with `eyJ...`), not the newer `sb_publishable_...`-format
+key. Using the new-format key will authenticate the `apikey` header fine
+but break the `Authorization: Bearer` parse.
 
-    ALTER TABLE credentials
-      ADD COLUMN IF NOT EXISTS authorized_actions jsonb DEFAULT '[]'::jsonb;
-
-Not applied from this build environment (Supabase's REST/management API is
-outside this sandbox's network allowlist, same limitation as the network
-note below) -- run it yourself before flipping `SUPABASE_URL`/`SUPABASE_KEY`
-on for a deployment that uses `authorize()`.
+**`authorized_actions` migration: done, not pending.** The `authorize()`
+protocol's scope column (`jsonb default '[]'::jsonb`) is part of the
+`credentials` table's schema from creation on the new project -- confirmed
+via a live `list_tables(verbose=true)` check, not assumed. No separate
+`ALTER TABLE` step is needed for this project. (It was also independently
+confirmed already present on the old shared project before the move, via
+the same live check -- so this had actually already been applied there
+too, ahead of what an earlier note in this file assumed.)
 
 **Honest limitation:** this sandbox's outbound network is allowlisted and
 does not permit reaching `*.supabase.co` (confirmed via a direct proxy test:
