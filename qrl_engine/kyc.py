@@ -83,9 +83,9 @@ class TwilioVerifier:
         self._svc = os.environ["TWILIO_VERIFY_SID"]
 
     def start(self, contact: str):
-        channel = "email" if "@" in contact else "sms"
-        self._client.verify.v2.services(self._svc).verifications.create(to=contact, channel=channel)
-        return {"challenge_id": contact}  # Twilio tracks by contact
+        # SMS-only (email channel disabled in Twilio Verify Service)
+        self._client.verify.v2.services(self._svc).verifications.create(to=contact, channel="sms")
+        return {"challenge_id": contact}
 
     def check(self, challenge_id: str, code: str):
         r = self._client.verify.v2.services(self._svc).verification_checks.create(to=challenge_id, code=code)
