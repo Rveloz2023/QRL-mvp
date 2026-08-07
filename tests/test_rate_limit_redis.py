@@ -82,6 +82,19 @@ def test_two_workers_share_redis_backed_rate_limit(fake_redis_pool):
     def ping():
         return "pong"
 
+    # flask-limiter's moving-window counter runs through a server-side Lua
+    # script (EVAL/EVALSHA). Some fakeredis builds in CI/sandboxes lack Lua
+    # scripting support (no `lupa`) and raise ResponseError("unknown command
+    # 'evalsha'"); flask-limiter then swallows that into an HTTP 500 rather
+    # than re-raising, so we probe the backend for Lua support UP FRONT and
+    # skip cleanly. This is a limitation of the *fake* backend, not of the
+    # rate-limit code under test -- a real Redis (or fakeredis+lupa) runs the
+    # path below for real.
+    try:
+        redis.Redis(connection_pool=_pool_for(fake_redis_pool)).eval("return 1", 0)
+    except redis.exceptions.ResponseError as e:
+        pytest.skip(f"fakeredis in this environment lacks Lua/EVAL support: {e}")
+
     storage_options = {"connection_pool": _pool_for(fake_redis_pool)}
     worker_a = _make_limited_app("redis://localhost:6379/0", storage_options, ping).test_client()
     storage_options_b = {"connection_pool": _pool_for(fake_redis_pool)}

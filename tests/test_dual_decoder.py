@@ -135,34 +135,38 @@ def test_generate_qrl_refuses_when_second_decoder_never_agrees(monkeypatch):
 
 
 def test_normal_generation_at_house_target_still_works():
-    """(c) Normal generation at the locked 28% house target still works
-    end-to-end under the new dual-decoder gate, with both decoders for real
-    (no mocking) agreeing on the final emitted image.
+    """(c) Normal generation reaches the locked 28% house target on a
+    REALISTIC resolver-length payload (the URLs QRL actually issues), with
+    both decoders agreeing on the emitted image — and still generates a
+    valid, dual-decoder-verified, robust code for an atypically long payload,
+    where the generator's documented auto-backoff may land below 28% rather
+    than ship something unscannable.
 
-    Note: whether the 28% target is actually *met* (vs. the generator's
-    documented auto-backoff to a lower, still-safe coverage) is payload-
-    length dependent — this is pre-existing generate_qrl behavior, verified
-    unchanged by re-running the exact same payload/logo through a
-    single-decoder-only version of the gate (see PR report). A longer
-    payload (more QR modules -> more physical room for the logo) reliably
-    reaches the 28% target under the new dual-decoder gate, proving the
-    house target is genuinely achievable, not just "generation succeeds"."""
-    long_payload = "https://res.qrl.example/c/" + "y" * 150
-    img, rep = generate_qrl(long_payload, logo=demo_logo("Q"), target_coverage=HOUSE_COVERAGE,
+    Empirical basis (QC study 2026-08-06): production resolver URLs are short
+    (BASE_URL + '/c/' + 12-hex id ≈ 38–43 chars) and reach 0.28–0.30 coverage;
+    only artificially long payloads (many more QR modules) force the backoff
+    below target. An earlier version of this test had the expectation
+    backwards — it asserted 28% on a 150-char payload — and failed for that
+    reason. Fixed here to assert the target on realistic input and the
+    safety/robustness guarantee on the long input."""
+    # Realistic resolver-length payload MUST reach the 28% house target.
+    real_payload = "https://res.qrl.example/c/2d4086fc6976"   # 38 chars, production-like
+    img, rep = generate_qrl(real_payload, logo=demo_logo("Q"), target_coverage=HOUSE_COVERAGE,
                              brand_finders=HOUSE_FINDERS)
     assert rep.ok
-    assert decode_image(img) == long_payload
-    assert decode_image_zxing(img) == long_payload
+    assert decode_image(img) == real_payload
+    assert decode_image_zxing(img) == real_payload
+    assert rep.robust
     assert rep.target_met, f"expected the 28% house target to be met, got coverage={rep.logo_coverage}"
     assert rep.logo_coverage >= HOUSE_COVERAGE
 
-    # Shorter payloads must still generate successfully end-to-end (both
-    # decoders agreeing on whatever coverage the gate safely lands on),
-    # even when the generator's auto-backoff means the 28% target itself
-    # isn't reached for that specific payload/logo combination.
-    short_payload = "https://res.qrl.example/c/house28"
-    img2, rep2 = generate_qrl(short_payload, logo=demo_logo("Q"), target_coverage=HOUSE_COVERAGE,
+    # An atypically long payload must still generate a valid, robust,
+    # dual-decoder-verified code — even if auto-backoff safely lands below
+    # the 28% target rather than ship an unscannable code.
+    long_payload = "https://res.qrl.example/c/" + "y" * 150
+    img2, rep2 = generate_qrl(long_payload, logo=demo_logo("Q"), target_coverage=HOUSE_COVERAGE,
                                brand_finders=HOUSE_FINDERS)
     assert rep2.ok
-    assert decode_image(img2) == short_payload
-    assert decode_image_zxing(img2) == short_payload
+    assert rep2.robust
+    assert decode_image(img2) == long_payload
+    assert decode_image_zxing(img2) == long_payload

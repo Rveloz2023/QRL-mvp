@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{% block title %}QRL &middot; Secure Way to Validate Your Business{% endblock %}</title>
+<meta name="description" content="{% block description %}QRL replaces vulnerable QR codes with cryptographically signed, revocable credentials. Stop counterfeiting, ticket fraud, and reward abuse.{% endblock %}">
+<link rel="icon" href="{{ url_for('static', filename='img/favicon.ico') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/site.css') }}">
+</head>
+<body>
+
+<header class="site-nav">
+  <div class="wrap">
+    <a class="brand" href="/"><img src="{{ url_for('static', filename='img/qrl-logo-horizontal-white-on-navy.png') }}" alt="QRL"></a>
+    <nav>
+      <a href="/product">Product</a>
+      <a href="/pricing">Pricing</a>
+      <a href="/contact">Contact</a>
+      <a href="/app" class="cta">Get Started</a>
+    </nav>
+  </div>
+</header>
+
+{% block content %}{% endblock %}
+
+<div class="cta-band">
+  <div class="wrap">
+    <h2>Ready to secure your business?</h2>
+    <p>Issue your first verifiable QRL credential in under 5 minutes. No credit card required.</p>
+    <a href="/app" class="btn btn-primary">Get Started Free</a>
+  </div>
+</div>
+
+<footer>
+  <div class="wrap">
+    <div class="foot-grid">
+      <div class="brand">
+        <img src="{{ url_for('static', filename='img/qrl-logo-horizontal-white-on-navy.png') }}" alt="QRL" style="height:22px">
+        <p style="max-width:260px;font-size:13px;margin-top:10px">Cryptographically verified credentials for businesses that can't afford to be faked.</p>
+      </div>
+      <div class="cols">
+        <div class="col">
+          <h4>Product</h4>
+          <a href="/product">How it works</a>
+          <a href="/pricing">Pricing</a>
+          <a href="/app">Get started</a>
+        </div>
+        <div class="col">
+          <h4>Company</h4>
+          <a href="/contact">Contact</a>
+          <a href="mailto:rrveloz2019@gmail.com">Email us</a>
+        </div>
+      </div>
+    </div>
+    <div class="bottom">&copy; 2026 QRL. All rights reserved.</div>
+  </div>
+</footer>
+
+</body>
+</html>

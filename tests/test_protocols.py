@@ -199,7 +199,9 @@ def client():
 
 
 def _csrf_token(client):
-    r = client.get("/")
+    # The intake/issuer tool moved from "/" (now the marketing homepage) to
+    # "/app" when the marketing site was added; the CSRF meta tag lives there.
+    r = client.get("/app")
     html = r.get_data(as_text=True)
     m = re.search(r'name="csrf-token" content="([^"]+)"', html)
     return m.group(1)

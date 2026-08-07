@@ -7,7 +7,9 @@ requires. Swap MockVerifier for TwilioVerifier by setting env creds — the app
 code does not change.
 """
 from __future__ import annotations
-import os, time, hmac, hashlib, secrets, base64, json
+import os, time, hmac, hashlib, secrets, base64, json, logging
+
+logger = logging.getLogger(__name__)
 
 _PROOF_SECRET = os.environ.get("QRL_KYC_SECRET", "dev-kyc-secret-change-me").encode()
 _PROOF_TTL = 600  # seconds a proof stays valid
@@ -94,6 +96,6 @@ def get_verifier():
     if all(os.environ.get(k) for k in ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_VERIFY_SID")):
         try:
             return TwilioVerifier()
-        except Exception:
-            pass
+        except Exception as e:
+            logger.error(f"TwilioVerifier init failed (falling back to MockVerifier): {e}", exc_info=True)
     return MockVerifier()

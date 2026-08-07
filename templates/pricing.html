@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}Pricing &middot; QRL{% endblock %}
+{% block content %}
+
+<section class="hero" style="padding:56px 0 64px">
+  <div class="wrap">
+    <h1 style="font-size:34px">Simple pricing, <span>serious security</span></h1>
+    <p class="lead">Start free. Upgrade when your volume grows. Enterprise pricing for high-volume or white-label needs.</p>
+  </div>
+</section>
+
+<section class="section-alt">
+  <div class="wrap">
+    <div class="price-grid">
+
+      <div class="price-card">
+        <h3>Starter</h3>
+        <div class="price">$0<span>/month</span></div>
+        <p style="font-size:13px;color:var(--muted);margin:0">For testing and small pilots</p>
+        <ul>
+          <li>Up to 25 credentials/month</li>
+          <li>SMS-verified KYC gate</li>
+          <li>Verify protocol</li>
+          <li>Basic scan analytics</li>
+          <li>Community support</li>
+        </ul>
+        <a href="/app" class="btn btn-outline" style="background:var(--navy);text-align:center">Get Started Free</a>
+      </div>
+
+      <div class="price-card featured">
+        <h3>Business</h3>
+        <div class="price">$149<span>/month</span></div>
+        <p style="font-size:13px;color:var(--muted);margin:0">For growing event, retail, and loyalty programs</p>
+        <ul>
+          <li>Up to 2,500 credentials/month</li>
+          <li>All 3 protocols: verify, authenticate, authorize</li>
+          <li>Founder dashboard + revocation</li>
+          <li>Custom branding on credentials</li>
+          <li>Priority email support</li>
+        </ul>
+        <a href="/contact" class="btn btn-primary" style="text-align:center">Talk to Us</a>
+      </div>
+
+      <div class="price-card">
+        <h3>Enterprise</h3>
+        <div class="price">Custom</div>
+        <p style="font-size:13px;color:var(--muted);margin:0">For high-volume, API, and white-label needs</p>
+        <ul>
+          <li>Unlimited credentials</li>
+          <li>API &amp; platform integration</li>
+          <li>White-label / revenue share options</li>
+          <li>Dedicated support &amp; SLA</li>
+          <li>Custom compliance review</li>
+        </ul>
+        <a href="/contact" class="btn btn-outline" style="background:var(--navy);text-align:center">Contact Sales</a>
+      </div>
+
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2 class="section-title">Questions before you start?</h2>
+    <p class="section-sub">We're happy to walk through your use case and recommend the right plan.</p>
+    <div style="text-align:center">
+      <a href="/contact" class="btn btn-primary">Contact Us</a>
+    </div>
+  </div>
+</section>
+
+{% endblock %}

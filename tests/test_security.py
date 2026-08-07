@@ -27,7 +27,9 @@ def client():
 
 
 def _csrf_token(client):
-    r = client.get("/")
+    # The intake/issuer tool moved from "/" (now the marketing homepage) to
+    # "/app" when the marketing site was added; the CSRF meta tag lives there.
+    r = client.get("/app")
     assert r.status_code == 200
     html = r.get_data(as_text=True)
     m = re.search(r'name="csrf-token" content="([^"]+)"', html)
@@ -52,22 +54,38 @@ def _get_kyc_proof(client, token, contact):
 # 1. CSRF protection
 # ---------------------------------------------------------------------------
 
-def test_post_without_csrf_token_is_rejected(client):
-    """A POST to a browser-facing endpoint with no CSRF token must be rejected."""
+def test_register_start_is_deliberately_csrf_exempt(client):
+    """/register/start is a JSON fetch() endpoint with no ambient cookie auth,
+    so classic CSRF ("browser silently rides along on a session cookie")
+    doesn't apply to it -- see the @csrf.exempt comment in app.py. It was
+    made exempt specifically to fix a live bug where long KYC sessions hit
+    an expired/mismatched CSRF token ("CSRF validation failed: The CSRF
+    token has expired") before the user finished verifying. This test
+    guards that fix: if CSRF protection is ever re-added to this route by
+    accident, this test starts failing and flags the regression."""
     r = client.post("/register/start", json={"contact": "nobody@example.com"})
-    assert r.status_code in (400, 403), r.get_data(as_text=True)
-    body = r.get_json()
-    assert body is not None
-    assert "csrf" in json.dumps(body).lower()
+    assert r.status_code == 200, r.get_data(as_text=True)
 
 
-def test_post_with_bad_csrf_token_is_rejected(client):
+def test_register_start_bad_csrf_header_is_still_accepted(client):
+    """Same reasoning as above: a garbage X-CSRFToken header must not break
+    this endpoint, since CSRF checking is intentionally disabled here."""
     r = client.post(
         "/register/start",
         json={"contact": "nobody@example.com"},
         headers={"X-CSRFToken": "not-a-real-token"},
     )
-    assert r.status_code in (400, 403)
+    assert r.status_code == 200, r.get_data(as_text=True)
+
+
+def test_issue_form_without_csrf_token_is_still_rejected(client):
+    """Unlike /register/start, /issue_form is a real browser form POST (not
+    a fetch() JSON API) and must keep requiring a valid CSRF token. This is
+    the actual browser-facing-endpoint-without-CSRF-is-rejected coverage;
+    see test_issue_form_without_csrf_token_is_rejected below for the full
+    end-to-end version with a real KYC proof attached."""
+    r = client.post("/issue_form", data={"entity": "NoCsrf", "destination": "https://example.com"})
+    assert r.status_code in (400, 403), r.get_data(as_text=True)
 
 
 def test_post_with_valid_csrf_token_is_accepted(client):

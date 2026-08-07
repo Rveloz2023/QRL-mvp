@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Product &middot; QRL{% endblock %}
+{% block content %}
+
+<section class="hero" style="padding:56px 0 64px">
+  <div class="wrap">
+    <h1 style="font-size:34px">Cryptographic verification, <span>built in</span></h1>
+    <p class="lead">QRL isn't a prettier QR code. It's a signed, revocable credential with three distinct protocols behind every scan.</p>
+  </div>
+</section>
+
+<section class="section-alt">
+  <div class="wrap">
+    <h2 class="section-title">Three protocols, one credential</h2>
+    <p class="section-sub">Every QRL supports the verbs your use case actually needs.</p>
+    <div class="grid">
+      <div class="card">
+        <div class="icon">V</div>
+        <h3>Verify</h3>
+        <p>Always on. Anyone who scans a QRL can instantly confirm it's genuine, active, and issued by a KYC-verified registrant.</p>
+      </div>
+      <div class="card">
+        <div class="icon">Au</div>
+        <h3>Authenticate</h3>
+        <p>Challenge-response proof of possession. Confirms a live, single-use round trip just happened &mdash; not a screenshot or replay.</p>
+      </div>
+      <div class="card">
+        <div class="icon">Az</div>
+        <h3>Authorize</h3>
+        <p>Scope-gated action checks. Define exactly what a credential may authorize &mdash; entry, payment, access &mdash; and nothing else.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2 class="section-title">Security, not an afterthought</h2>
+    <p class="section-sub">Every credential and every request is protected end to end.</p>
+    <div class="grid">
+      <div class="card"><h3>KYC-gated issuance</h3><p>No credential is minted without SMS-verified proof of identity behind it.</p></div>
+      <div class="card"><h3>HMAC-signed proofs</h3><p>Every KYC proof and challenge token is cryptographically signed and time-boxed.</p></div>
+      <div class="card"><h3>Instant revocation</h3><p>Compromised or expired credentials can be revoked immediately &mdash; trust withdrawn in real time.</p></div>
+      <div class="card"><h3>Encrypted at rest</h3><p>Registry and scan data are encrypted, with production-grade secret management.</p></div>
+      <div class="card"><h3>Rate limited</h3><p>Redis-backed rate limiting protects every issuance and verification endpoint.</p></div>
+      <div class="card"><h3>Full audit trail</h3><p>Every scan is logged &mdash; who, when, where &mdash; visible in your founder dashboard.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="section-alt">
+  <div class="wrap">
+    <h2 class="section-title">Simple to issue, simple to scan</h2>
+    <div class="steps">
+      <div class="step"><div class="n">1</div><h3>Verify your identity</h3><p>One-time SMS verification confirms you're a real, accountable registrant.</p></div>
+      <div class="step"><div class="n">2</div><h3>Set the rules</h3><p>Choose your usage modes and scoped actions &mdash; verify, authenticate, and/or authorize.</p></div>
+      <div class="step"><div class="n">3</div><h3>Get your QRL</h3><p>A branded, scannable credential is generated instantly, with a resolver URL and dashboard access.</p></div>
+    </div>
+  </div>
+</section>
+
+{% endblock %}

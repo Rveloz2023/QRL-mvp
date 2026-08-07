@@ -171,13 +171,48 @@ def generate_qrl(payload, logo=None, target_coverage=HOUSE_COVERAGE,
     raise LogoTooDifficult(f"Could not brand payload safely (len={len(payload)}).")
 
 
+import os as _os
+_ASSETS_DIR = _os.path.join(_os.path.dirname(__file__), "assets")
+_FONT_BOLD = _os.path.join(_ASSETS_DIR, "Outfit-Bold.ttf")
+
+
 def demo_logo(letter="Q", size=420):
+    """Default center-badge shown when a registrant doesn't upload their own
+    logo: a navy trust mark with the QRL wordmark, a thin divider, and a
+    small-caps subtitle (typically the entity name/initial). Matches the
+    house style (navy = same value as the finder-pattern recolor) so the
+    fallback badge and the branded finders always look like one system.
+    Falls back to PIL's bundled default font if the Outfit ttf can't be
+    loaded, so a missing asset never hard-crashes issuance."""
     im = Image.new("RGBA", (size, size), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
-    d.rounded_rectangle([0, 0, size-1, size-1], radius=int(size*0.22), fill=(11, 87, 208, 255))
+    d.rounded_rectangle([0, 0, size-1, size-1], radius=int(size*0.22), fill=(*NAVY, 255))
+
+    subtitle = (letter or "Q").strip().upper()[:14] or "Q"
+
+    from PIL import ImageFont
     try:
-        from PIL import ImageFont
-        f = ImageFont.load_default(size=int(size*0.55))
-        d.text((size/2, size/2), letter, fill=(255, 255, 255, 255), anchor="mm", font=f)
+        word_font = ImageFont.truetype(_FONT_BOLD, int(size*0.30))
+        sub_font = ImageFont.truetype(_FONT_BOLD, int(size*0.082))
     except Exception:
-        d.text((size*0.4, size*0.35), letter, fill=(255, 255, 255, 255))
+        word_font = ImageFont.load_default(size=int(size*0.30))
+        sub_font = ImageFont.load_default(size=int(size*0.10))
+
+    cx = size / 2
+    d.text((cx, size*0.40), "QRL", fill=(255, 255, 255, 255), anchor="mm", font=word_font)
+
+    line_w = size * 0.30
+    line_y = size * 0.565
+    d.line([(cx - line_w/2, line_y), (cx + line_w/2, line_y)],
+           fill=(255, 255, 255, 200), width=max(2, int(size*0.006)))
+
+    # tracked (letter-spaced) small-caps subtitle, centered
+    tracking = size * 0.018
+    widths = [d.textlength(ch, font=sub_font) for ch in subtitle]
+    total_w = sum(widths) + tracking * max(0, len(subtitle)-1)
+    x = cx - total_w/2
+    sub_y = size * 0.665
+    for ch, w in zip(subtitle, widths):
+        d.text((x, sub_y), ch, fill=(255, 255, 255, 230), font=sub_font, anchor="lm")
+        x += w + tracking
+
     return im

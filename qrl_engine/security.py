@@ -182,6 +182,13 @@ def validate_logo_file(file_storage):
 # ---------------------------------------------------------------------------
 
 def _load_or_create_fernet_key(key_path: str) -> Fernet:
+    # SECURITY: Check for env-var-backed key first (better for production).
+    # If QRL_FERNET_KEY env var is set, use it directly (no filesystem key file needed).
+    env_key = os.environ.get("QRL_FERNET_KEY", "").strip()
+    if env_key:
+        return Fernet(env_key.encode() if isinstance(env_key, str) else env_key)
+
+    # Fall back to file-based key (warning: not ideal for production).
     if os.path.exists(key_path):
         with open(key_path, "rb") as f:
             key = f.read().strip()

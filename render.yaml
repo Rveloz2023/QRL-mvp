@@ -1,0 +1,50 @@
+# Render Blueprint for the QRL MVP.
+# Deploys the Flask/gunicorn app as a native Python web service (no Docker registry
+# needed — keeps the pre-patent-filing image private). Render gives free managed HTTPS.
+#
+# Usage: push this repo to a PRIVATE GitHub/GitLab repo, then in the Render dashboard:
+#   New +  ->  Blueprint  ->  pick this repo. Render reads this file.
+# Secrets marked `sync: false` are NOT stored here — you paste them in the dashboard once.
+services:
+  - type: web
+    name: qrl-mvp
+    runtime: python
+    plan: free
+    branch: master
+    buildCommand: pip install -r requirements.txt
+    # Single worker keeps in-memory rate limits honest (no Redis needed for a pilot).
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --timeout 60
+    healthCheckPath: /
+    autoDeploy: false
+    envVars:
+      - key: WEB_CONCURRENCY
+        value: "1"
+      - key: PYTHON_VERSION
+        value: "3.11.9"
+      # BASE_URL must equal the service's own https URL. After the first deploy,
+      # copy the assigned onrender.com URL here (or set a custom domain) and redeploy.
+      - key: BASE_URL
+        sync: false
+      - key: QRL_SECRET_KEY
+        sync: false
+      - key: QRL_KYC_SECRET
+        sync: false
+      - key: QRL_AUTHN_SECRET
+        sync: false
+      - key: ADMIN_USER
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      # REQUIRED in production — the app refuses to boot on the built-in
+      # MockVerifier (which returns the code to the caller = no real gate).
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
+      - key: TWILIO_VERIFY_SID
+        sync: false
+      # Optional — leave unset to use the local encrypted-JSON fallback.
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_KEY
+        sync: false

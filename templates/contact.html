@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}Contact &middot; QRL{% endblock %}
+{% block content %}
+
+<section class="hero" style="padding:56px 0 64px">
+  <div class="wrap">
+    <h1 style="font-size:34px">Let's secure <span>your business</span></h1>
+    <p class="lead">Tell us about your use case &mdash; ticketing, retail, loyalty, or access control &mdash; and we'll get back to you.</p>
+  </div>
+</section>
+
+<section class="section-alt">
+  <div class="wrap">
+    <div class="contact-grid">
+      <form class="contact-form" id="contactForm">
+        <label for="name">Name</label>
+        <input type="text" id="name" required>
+
+        <label for="company">Company</label>
+        <input type="text" id="company">
+
+        <label for="email">Email</label>
+        <input type="email" id="email" required>
+
+        <label for="usecase">What are you trying to secure?</label>
+        <select id="usecase">
+          <option>Event ticketing</option>
+          <option>Product authentication / anti-counterfeiting</option>
+          <option>Loyalty / rewards program</option>
+          <option>Access control / identity verification</option>
+          <option>Platform / API integration</option>
+          <option>Other</option>
+        </select>
+
+        <label for="message">Message</label>
+        <textarea id="message" placeholder="Tell us a bit about your business and volume..." required></textarea>
+
+        <button type="submit" class="btn btn-primary" style="width:100%;margin-top:16px">Send Message</button>
+        <p id="formStatus" style="font-size:13px;color:var(--muted);margin-top:10px"></p>
+      </form>
+
+      <div class="contact-info">
+        <div class="card">
+          <h3>Email us directly</h3>
+          <p><a href="mailto:rrveloz2019@gmail.com">rrveloz2019@gmail.com</a></p>
+        </div>
+        <div class="card">
+          <h3>Already have an account?</h3>
+          <p>Head to your <a href="/app">issuer dashboard</a> to mint a new credential or manage existing ones.</p>
+        </div>
+        <div class="card">
+          <h3>Enterprise &amp; API</h3>
+          <p>Looking to integrate QRL into your platform? Mention it in your message and we'll route you to a technical call.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+document.getElementById('contactForm').addEventListener('submit', function(e){
+  e.preventDefault();
+  var name = document.getElementById('name').value;
+  var company = document.getElementById('company').value;
+  var email = document.getElementById('email').value;
+  var usecase = document.getElementById('usecase').value;
+  var message = document.getElementById('message').value;
+  var body = "Name: " + name + "\nCompany: " + company + "\nEmail: " + email +
+             "\nUse case: " + usecase + "\n\n" + message;
+  var mailto = "mailto:rrveloz2019@gmail.com?subject=" +
+               encodeURIComponent("QRL inquiry from " + name) +
+               "&body=" + encodeURIComponent(body);
+  document.getElementById('formStatus').textContent = "Opening your email client to send this message...";
+  window.location.href = mailto;
+});
+</script>
+
+{% endblock %}

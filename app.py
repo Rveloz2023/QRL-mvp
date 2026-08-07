@@ -2,6 +2,7 @@
 import os, io, time
 from functools import wraps
 from flask import Flask, request, jsonify, send_file, abort, Response, redirect, render_template
+from markupsafe import escape  # HTML-escape user-supplied text in hand-built pages (XSS fix)
 from flask_wtf import CSRFProtect
 from flask_wtf.csrf import CSRFError, generate_csrf
 from flask_limiter import Limiter
@@ -16,19 +17,52 @@ from qrl_engine import security
 BASE_URL = os.environ.get("BASE_URL", "http://127.0.0.1:8000")
 app = Flask(__name__)
 
+# ---------- SECURITY: Validate required secrets on startup ----------
+is_production = BASE_URL.startswith("https://")
+def _validate_secrets():
+    """On production, enforce that all critical secrets are explicitly set (not defaults)."""
+    if is_production:
+        if os.environ.get("QRL_SECRET_KEY", "").startswith("dev-"):
+            raise RuntimeError("FATAL: QRL_SECRET_KEY must be set to a real value on production (not dev default)")
+        if os.environ.get("QRL_KYC_SECRET", "").startswith("dev-"):
+            raise RuntimeError("FATAL: QRL_KYC_SECRET must be set to a real value on production (not dev default)")
+        # QRL_AUTHN_SECRET signs the authenticate challenge-response tokens
+        # (registry.py). If left at its dev default, challenge tokens are
+        # forgeable and the authenticate protocol's anti-replay/possession
+        # guarantee is void. It was previously unguarded — enforce it here.
+        if os.environ.get("QRL_AUTHN_SECRET", "dev-authn-secret-change-me").startswith("dev-"):
+            raise RuntimeError("FATAL: QRL_AUTHN_SECRET must be set to a real value on production (not dev default)")
+        if not os.environ.get("ADMIN_PASSWORD"):
+            raise RuntimeError("FATAL: ADMIN_PASSWORD must be explicitly set on production (no auto-generate)")
+
+_validate_secrets()
+
 # SECRET_KEY backs both the CSRF token (session-bound) and Flask's session
 # cookie signing. Set QRL_SECRET_KEY in any real deployment.
 app.config["SECRET_KEY"] = os.environ.get("QRL_SECRET_KEY", "dev-secret-change-me-in-prod")
 
+# ---------- Session configuration ----------
+# Extend session lifetime so CSRF tokens don't expire while users fill out forms.
+# CSRF tokens are session-bound and expire when the session expires.
+app.config["SESSION_PERMANENT"] = True  # Sessions survive browser close
+app.config["PERMANENT_SESSION_LIFETIME"] = 3600  # 1 hour session lifetime
+app.config["SESSION_COOKIE_SECURE"] = is_production  # HTTPS only on production
+app.config["SESSION_COOKIE_HTTPONLY"] = True  # No JavaScript access to cookies
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"  # CSRF + cross-origin policy
+
 # ---------- CSRF protection ----------
 # flask-wtf installed cleanly, so we use its CSRFProtect rather than a
 # hand-rolled token scheme. Protection is app-wide by default (covers every
-# POST/PUT/PATCH/DELETE route); we explicitly exempt the two JSON endpoints
-# that are meant to be called as a machine API (no browser session/cookie
-# involved, so classic CSRF — "browser silently rides along on ambient
-# cookie auth" — doesn't apply to them): /issue and /api/revoke. The
-# browser-facing flows (/register/start, /register/verify, /issue_form, and
-# the dashboard's Revoke form) all carry a real CSRF token.
+# POST/PUT/PATCH/DELETE route); we explicitly exempt the JSON/fetch()
+# endpoints that don't ride on ambient session-cookie auth, so classic CSRF
+# doesn't apply to them: /issue, /api/revoke, /register/start, and
+# /register/verify. The last two were added after a live bug where a
+# long-running KYC session could hit an expired/mismatched CSRF token
+# ("CSRF validation failed: The CSRF token has expired") mid-flow; since
+# these are called via fetch() with no cookie-based ambient auth, exempting
+# them is safe and fixes that failure mode. The remaining browser-facing
+# form flows (/issue_form and the dashboard's Revoke form) still carry and
+# require a real, session-bound CSRF token.
 csrf = CSRFProtect(app)
 
 # ---------- rate limiting ----------
@@ -47,6 +81,15 @@ limiter = Limiter(get_remote_address, app=app, default_limits=[], storage_uri=RA
 reg = Registry(store_path="registry.json", key_path="issuer_key.pem")
 log = ScanLog(path="scans.json")
 verifier = kyc.get_verifier()
+# SECURITY: the default MockVerifier hands the verification code back to the
+# caller (demo_code), so it is NOT a real identity gate — fine for local demos,
+# unacceptable in production where it would leave issuance open to anyone. Refuse
+# to boot on HTTPS unless a real verifier (e.g. Twilio) is configured.
+if is_production and getattr(verifier, "method", "mock") == "mock":
+    raise RuntimeError(
+        "FATAL: MockVerifier is active in production. Configure a real KYC verifier "
+        "(set TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN / TWILIO_VERIFY_SID) before deploying."
+    )
 _images = {}
 
 
@@ -84,6 +127,7 @@ def _ago(ts):
 
 # ---------- KYC: two-step registrant verification ----------
 @app.post("/register/start")
+@csrf.exempt  # JSON API endpoint; CSRF token not needed for fetch() requests
 @limiter.limit("10 per minute")
 def register_start():
     d = request.get_json(force=True, silent=True) or {}
@@ -93,12 +137,16 @@ def register_start():
     except security.ValidationError as e:
         return jsonify({"error": str(e)}), 400
     out = verifier.start(contact)
+    # Defense-in-depth: never echo the verification code back to the caller on
+    # production, even if some verifier provided one. (Production already refuses
+    # MockVerifier at boot, so this should never trigger there — belt and braces.)
     return jsonify({"challenge_id": out["challenge_id"],
                     "method": verifier.method,
-                    **({"demo_code": out["demo_code"]} if "demo_code" in out else {})})
+                    **({"demo_code": out["demo_code"]} if ("demo_code" in out and not is_production) else {})})
 
 
 @app.post("/register/verify")
+@csrf.exempt  # JSON API endpoint; CSRF token not needed for fetch() requests
 @limiter.limit("10 per minute")
 def register_verify():
     d = request.get_json(force=True, silent=True) or {}
@@ -136,7 +184,7 @@ def issue():
     code_id, _, record = reg.issue(entity, destination, usage_modes, assurance, verified=verified,
                                     authorized_actions=authorized_actions)
     url = f"{BASE_URL}/c/{code_id}"
-    img, rep = generate_qrl(url, logo=demo_logo(entity[:1].upper()))
+    img, rep = generate_qrl(url, logo=demo_logo(entity[:14]))
     _images[code_id] = _png(img)
     return jsonify({"id": code_id, "resolver_url": url, "image_url": f"{BASE_URL}/qr/{code_id}.png",
                     "verified": verified,
@@ -218,6 +266,26 @@ def api_stats():
 
 
 @app.get("/")
+def home():
+    return render_template("home.html")
+
+
+@app.get("/product")
+def product_page():
+    return render_template("product.html")
+
+
+@app.get("/pricing")
+def pricing_page():
+    return render_template("pricing.html")
+
+
+@app.get("/contact")
+def contact_page():
+    return render_template("contact.html")
+
+
+@app.get("/app")
 def intake():
     return render_template("intake.html")
 
@@ -244,7 +312,7 @@ def issue_form():
     # use uploaded logo if provided (validated as a real, size-capped PNG/JPEG), else a placeholder mark
     f = request.files.get("logo")
     try:
-        logo = security.validate_logo_file(f) or demo_logo(entity[:1].upper())
+        logo = security.validate_logo_file(f) or demo_logo(entity[:14])
     except security.ValidationError as e:
         return jsonify({"error": str(e)}), 400
     img, rep = generate_qrl(url, logo=logo)
@@ -271,11 +339,16 @@ def resolve(code_id):
 
 
 def _page(headline, color, sub, entity, assurance, detail, vinfo):
+    # SECURITY: escape() every user-derived field. entity, detail and the
+    # verified-contact/method are free text that reached us from issuance;
+    # this page is public (shown to every scanner), so an unescaped value is
+    # stored XSS on the trust surface itself. headline/color/sub are internal
+    # constants and safe.
     rows = ""
-    if entity:    rows += f"<tr><td>Entity</td><td><b>{entity}</b></td></tr>"
-    if assurance: rows += f"<tr><td>Assurance</td><td>{assurance}</td></tr>"
-    if detail:    rows += f"<tr><td>Detail</td><td>{detail}</td></tr>"
-    if vinfo:     rows += f"<tr><td>Registrant verified</td><td>{vinfo['contact']} &middot; {vinfo['method']}</td></tr>"
+    if entity:    rows += f"<tr><td>Entity</td><td><b>{escape(entity)}</b></td></tr>"
+    if assurance: rows += f"<tr><td>Assurance</td><td>{escape(assurance)}</td></tr>"
+    if detail:    rows += f"<tr><td>Detail</td><td>{escape(detail)}</td></tr>"
+    if vinfo:     rows += f"<tr><td>Registrant verified</td><td>{escape(vinfo['contact'])} &middot; {escape(vinfo['method'])}</td></tr>"
     icon = "✓" if color == "#0a7d33" else "⚠"
     return f"""<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
 <title>QRL verification</title><body style="font-family:system-ui;margin:0;background:#f4f5f7">
@@ -300,14 +373,14 @@ def dashboard():
         st = rec["status"]; color = "#0a7d33" if st == "active" else "#b00020"
         s = stats.get(cid, {"scans": 0, "last": 0, "mobile": 0})
         vinfo = rec.get("verified")
-        vcell = f"{vinfo['contact']}<br><span style='color:#999;font-size:12px'>{vinfo['method']}</span>" if vinfo else "<span style='color:#b00020'>unverified</span>"
+        vcell = f"{escape(vinfo['contact'])}<br><span style='color:#999;font-size:12px'>{escape(vinfo['method'])}</span>" if vinfo else "<span style='color:#b00020'>unverified</span>"
         btn = (f"<form method=post action='/dash/revoke/{cid}' style='margin:0'>"
                f"<input type=hidden name=csrf_token value='{csrf_token_value}'>"
                f"<button style='background:#b00020;color:#fff;border:0;border-radius:6px;padding:6px 10px;cursor:pointer'>Revoke</button></form>"
                if st == "active" else "<span style='color:#999'>—</span>")
-        rows += (f"<tr><td><b>{rec['entity']}</b><br><span style='color:#999;font-size:12px'>{cid}</span></td>"
-                 f"<td><span style='color:{color};font-weight:600'>{st}</span></td>"
-                 f"<td>{rec['assurance']}</td><td>{vcell}</td>"
+        rows += (f"<tr><td><b>{escape(rec['entity'])}</b><br><span style='color:#999;font-size:12px'>{escape(cid)}</span></td>"
+                 f"<td><span style='color:{color};font-weight:600'>{escape(st)}</span></td>"
+                 f"<td>{escape(rec['assurance'])}</td><td>{vcell}</td>"
                  f"<td style='text-align:center'><b>{s['scans']}</b><br><span style='color:#999;font-size:12px'>{s['mobile']} mobile</span></td>"
                  f"<td>{_ago(s['last'])}</td><td>{btn}</td></tr>")
     total = log.stats()["total_scans"]
