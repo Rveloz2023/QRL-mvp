@@ -78,6 +78,28 @@ csrf = CSRFProtect(app)
 RATELIMIT_STORAGE_URI = os.environ.get("RATELIMIT_STORAGE_URI", "memory://")
 limiter = Limiter(get_remote_address, app=app, default_limits=[], storage_uri=RATELIMIT_STORAGE_URI)
 
+
+# ---------- security response headers ----------
+@app.after_request
+def _security_headers(resp):
+    """Defense-in-depth headers on every response. CSP allows inline *styles*
+    (the resolver/dashboard use inline style attributes) but forbids inline and
+    third-party *scripts* — so even if an unescaped value ever slipped through,
+    an injected <script> could not execute. frame-ancestors + X-Frame-Options
+    stop the verification page from being framed (clickjacking). HSTS only on
+    HTTPS so it doesn't wrongly pin a local http run."""
+    resp.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    )
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    if is_production:
+        resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return resp
+
 reg = Registry(store_path="registry.json", key_path="issuer_key.pem")
 log = ScanLog(path="scans.json")
 verifier = kyc.get_verifier()
@@ -249,12 +271,14 @@ def api_authenticate_check(code_id):
 
 @app.post("/api/revoke/<code_id>")
 @csrf.exempt  # machine/API endpoint (same reasoning as /issue).
+@limiter.limit("10 per minute")  # throttle admin brute-force
 @require_admin
 def api_revoke(code_id):
     return jsonify({"revoked": reg.revoke(code_id, request.args.get("reason", "revoked"))})
 
 
 @app.post("/dash/revoke/<code_id>")
+@limiter.limit("10 per minute")  # throttle admin brute-force
 @require_admin
 def dash_revoke(code_id):
     reg.revoke(code_id, "revoked via dashboard"); return redirect("/dashboard")
@@ -288,6 +312,14 @@ def contact_page():
 @app.get("/app")
 def intake():
     return render_template("intake.html")
+
+
+@app.get("/scan")
+def scanner():
+    """Venue scanner web app (mobile). Opens the device camera, reads a QRL,
+    and runs verify/authorize/authenticate against the API. Self-hosted JS
+    only (CSP script-src 'self'). Camera requires HTTPS on real devices."""
+    return render_template("scan.html")
 
 
 @app.post("/issue_form")
@@ -365,6 +397,7 @@ def _page(headline, color, sub, entity, assurance, detail, vinfo):
 
 
 @app.get("/dashboard")
+@limiter.limit("20 per minute")  # throttle admin login brute-force
 @require_admin
 def dashboard():
     stats = log.stats()["by_code"]; rows = ""

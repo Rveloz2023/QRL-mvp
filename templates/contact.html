@@ -57,22 +57,6 @@
   </div>
 </section>
 
-<script>
-document.getElementById('contactForm').addEventListener('submit', function(e){
-  e.preventDefault();
-  var name = document.getElementById('name').value;
-  var company = document.getElementById('company').value;
-  var email = document.getElementById('email').value;
-  var usecase = document.getElementById('usecase').value;
-  var message = document.getElementById('message').value;
-  var body = "Name: " + name + "\nCompany: " + company + "\nEmail: " + email +
-             "\nUse case: " + usecase + "\n\n" + message;
-  var mailto = "mailto:rrveloz2019@gmail.com?subject=" +
-               encodeURIComponent("QRL inquiry from " + name) +
-               "&body=" + encodeURIComponent(body);
-  document.getElementById('formStatus').textContent = "Opening your email client to send this message...";
-  window.location.href = mailto;
-});
-</script>
+<script src="/static/js/contact.js"></script>
 
 {% endblock %}

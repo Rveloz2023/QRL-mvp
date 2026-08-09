@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block content %}
+
+<section class="hero">
+  <div class="wrap">
+    <h1>QRL: <span>Secure Way</span><br>to Validate Your Business</h1>
+    <p class="lead">QR codes are easy to fake. QRL adds cryptographic verification to every credential &mdash; so your customers know instantly what's real.</p>
+    <div class="btn-row">
+      <a href="/app" class="btn btn-primary">Get Started Free</a>
+      <a href="/product" class="btn btn-outline">See How It Works</a>
+    </div>
+  </div>
+</section>
+
+<section class="section-alt">
+  <div class="wrap">
+    <h2 class="section-title">The cost of fake QR codes</h2>
+    <p class="section-sub">Counterfeiting and credential fraud aren't edge cases &mdash; they're an ongoing tax on every business that issues tickets, products, or access.</p>
+    <div class="stat-row">
+      <div class="stat-card"><div class="num">$2.3B</div><div class="lbl">Lost annually to QR &amp; credential fraud</div></div>
+      <div class="stat-card"><div class="num">1.2M</div><div class="lbl">Fake tickets issued yearly (US alone)</div></div>
+      <div class="stat-card"><div class="num">25%</div><div class="lbl">Of QR scans link to counterfeit products</div></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2 class="section-title">How QRL works</h2>
+    <p class="section-sub">Three steps from identity to unforgeable credential.</p>
+    <div class="steps">
+      <div class="step"><div class="n">1</div><h3>Verify identity</h3><p>Registrants pass a KYC gate (SMS-verified) before they can issue anything.</p></div>
+      <div class="step"><div class="n">2</div><h3>Issue a credential</h3><p>Each QRL is cryptographically signed &mdash; tamper-proof and instantly revocable.</p></div>
+      <div class="step"><div class="n">3</div><h3>Scan to verify</h3><p>Anyone can scan and know in one second whether it's genuine and still active.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="section-alt">
+  <div class="wrap">
+    <h2 class="section-title">Built for businesses that can't afford to be faked</h2>
+    <p class="section-sub">Any organization issuing QR-based tickets, products, memberships, or access credentials.</p>
+    <div class="grid">
+      <div class="card"><div class="icon">&#127903;</div><h3>Event organizers</h3><p>Stop ticket fraud before it reaches the door. Every ticket verifies in real time.</p></div>
+      <div class="card"><div class="icon">&#128274;</div><h3>Brands &amp; retail</h3><p>Authenticate products instantly. Fight counterfeits at the point of scan.</p></div>
+      <div class="card"><div class="icon">&#11088;</div><h3>Loyalty programs</h3><p>Prevent reward abuse and duplicate redemptions with signed, single-use credentials.</p></div>
+      <div class="card"><div class="icon">&#128737;</div><h3>Access control</h3><p>Verify identity or membership in seconds &mdash; no app, no password, no fakes.</p></div>
+    </div>
+  </div>
+</section>
+
+{% endblock %}

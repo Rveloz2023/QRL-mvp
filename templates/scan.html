@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>QRL Scanner</title>
+<style>
+  :root { --navy:#0b1a4a; --green:#0a7d33; --red:#b00020; --bg:#0b1a4a; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+         background: var(--bg); color:#fff; min-height:100vh; }
+  .wrap { max-width:480px; margin:0 auto; padding:16px; }
+  header { display:flex; align-items:center; gap:10px; padding:6px 2px 14px; }
+  .mark { width:34px; height:34px; border-radius:9px; background:#fff; color:var(--navy);
+          font-weight:800; display:flex; align-items:center; justify-content:center; font-size:15px; letter-spacing:.5px; }
+  header h1 { font-size:17px; margin:0; font-weight:700; }
+  header small { display:block; color:#aeb6d6; font-weight:400; font-size:12px; }
+  .stage { background:#0a1740; border:1px solid #1e2c66; border-radius:16px; overflow:hidden; }
+  video { width:100%; display:block; background:#000; aspect-ratio:1/1; object-fit:cover; }
+  #status { padding:12px 14px; font-size:14px; color:#cdd4ef; min-height:20px; }
+  .btn { display:block; width:100%; border:0; border-radius:12px; padding:14px; font-size:16px;
+         font-weight:700; cursor:pointer; margin-top:10px; }
+  .btn.primary { background:#fff; color:var(--navy); }
+  .btn.v { background:#123; color:#fff; border:1px solid #2b3a74; }
+  #controls { display:none; margin-top:14px; }
+  .modes { display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; margin-top:6px; }
+  .modes .btn { margin-top:0; font-size:14px; padding:12px 6px; }
+  #actionRow { display:none; gap:8px; margin-top:10px; }
+  #actionInput { flex:1; border-radius:10px; border:1px solid #2b3a74; background:#0a1740; color:#fff;
+                 padding:12px; font-size:15px; }
+  #actionRow .btn { margin-top:0; width:auto; padding:12px 16px; }
+  .result { display:none; margin-top:16px; border-radius:16px; padding:20px; text-align:center; }
+  .result.ok { background:var(--green); }
+  .result.bad { background:var(--red); }
+  .result .badge { font-size:44px; line-height:1; }
+  .result .headline { font-size:22px; font-weight:800; margin-top:6px; }
+  .result .sub { opacity:.92; font-size:14px; margin-top:6px; }
+  .result .row { display:flex; justify-content:space-between; gap:12px; text-align:left;
+                 background:rgba(255,255,255,.12); border-radius:10px; padding:10px 12px; margin-top:10px; font-size:14px; }
+  .result .row span:first-child { opacity:.8; }
+  footer { color:#8f98c0; font-size:12px; text-align:center; margin-top:20px; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="mark">QRL</div>
+      <div><h1>Venue Scanner<small>Verify · Authorize · Authenticate</small></h1></div>
+    </header>
+
+    <div class="stage">
+      <video id="cam" playsinline muted></video>
+      <div id="status">Tap “Start camera” and point at a QRL.</div>
+    </div>
+
+    <button id="start" class="btn primary">Start camera</button>
+
+    <div id="controls">
+      <div class="modes">
+        <button id="btnVerify" class="btn v">Verify</button>
+        <button id="btnAuthorize" class="btn v">Authorize</button>
+        <button id="btnAuthenticate" class="btn v">Authenticate</button>
+      </div>
+      <div id="actionRow">
+        <input id="actionInput" placeholder="action e.g. entry" autocomplete="off">
+        <button id="btnAuthGo" class="btn primary">Go</button>
+      </div>
+      <div id="result" class="result"></div>
+      <button id="rescan" class="btn primary">Scan another</button>
+    </div>
+
+    <footer>QRL · verifiable identity credential · scanner (MVP)</footer>
+  </div>
+
+  <script src="/static/js/scanner.js"></script>
+</body>
+</html>

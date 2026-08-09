@@ -67,6 +67,10 @@ class Registry:
         self.key_path = key_path
         self._key = self._load_or_create_key()
         self._pub = self._key.public_key()
+        # Current signing pubkey + any RETIRED pubkeys, so records signed
+        # before a key rotation still verify. Signing always uses the current
+        # key; verification tries current first, then retired (verify-only).
+        self._verify_keys = self._load_verify_keys()
         self._use_supabase = supabase_store.is_configured()
         self._store = self._load_store()
         # single-use tracking for the authenticate challenge-response
@@ -84,6 +88,53 @@ class Registry:
                                       serialization.PrivateFormat.PKCS8,
                                       serialization.NoEncryption()))
         return key
+
+    @staticmethod
+    def _pub_raw(pub) -> bytes:
+        return pub.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+
+    def issuer_pubkey_hex(self) -> str:
+        """Hex of the current signing public key (32-byte Ed25519 raw). Publish
+        this and add it to QRL_RETIRED_PUBKEYS before rotating to a new key so
+        already-issued credentials keep verifying."""
+        return self._pub_raw(self._pub).hex()
+
+    def _load_verify_keys(self):
+        """Return [current_pubkey] + retired verify-only pubkeys. Retired keys
+        come from the QRL_RETIRED_PUBKEYS env var (comma-separated 64-char hex
+        of raw Ed25519 public keys) and/or *.pub / *.pem files in a
+        'retired_keys/' directory beside the primary key. Duplicates and
+        unparseable entries are ignored; retired keys can never sign."""
+        keys = [self._pub]
+        seen = {self._pub_raw(self._pub)}
+
+        def _add(pk):
+            raw = self._pub_raw(pk)
+            if raw not in seen:
+                keys.append(pk); seen.add(raw)
+
+        for h in os.environ.get("QRL_RETIRED_PUBKEYS", "").replace(" ", "").split(","):
+            if not h:
+                continue
+            try:
+                _add(Ed25519PublicKey.from_public_bytes(bytes.fromhex(h)))
+            except Exception:
+                pass
+
+        rdir = os.path.join(os.path.dirname(os.path.abspath(self.key_path)) or ".", "retired_keys")
+        if os.path.isdir(rdir):
+            for fn in sorted(os.listdir(rdir)):
+                if not fn.endswith((".pub", ".pem")):
+                    continue
+                try:
+                    data = open(os.path.join(rdir, fn), "rb").read()
+                    try:
+                        _add(serialization.load_pem_public_key(data))
+                    except Exception:
+                        _add(Ed25519PublicKey.from_public_bytes(bytes.fromhex(data.decode().strip())))
+                except Exception:
+                    pass
+        return keys
 
     def _load_store(self) -> dict:
         if self._use_supabase:
@@ -156,10 +207,18 @@ class Registry:
 
     def _signature_valid(self, record: dict) -> bool:
         try:
-            self._pub.verify(bytes.fromhex(record["signature"]), _canonical(record))
-            return True
+            sig = bytes.fromhex(record["signature"])
         except Exception:
             return False
+        msg = _canonical(record)
+        # Accept a signature from the current key OR any retired key (rotation).
+        for pk in self._verify_keys:
+            try:
+                pk.verify(sig, msg)
+                return True
+            except Exception:
+                continue
+        return False
 
     def issue(self, entity: str, destination: str, usage_modes: Optional[list] = None,
               assurance: str = "Authentic", verified: Optional[dict] = None, options: Optional[list] = None,
