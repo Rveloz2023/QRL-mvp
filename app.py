@@ -95,7 +95,10 @@ def _security_headers(resp):
     )
     resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
-    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    # 'same-origin' (not 'no-referrer'): the browser still sends the Referer on
+    # same-origin requests, which Flask-WTF's CSRF strict-referrer check requires
+    # on HTTPS (issue/revoke forms). Cross-site referrers are still withheld.
+    resp.headers.setdefault("Referrer-Policy", "same-origin")
     if is_production:
         resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return resp
