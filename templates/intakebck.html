@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="csrf-token" content="{{ csrf_token() }}">
+<title>QRL &middot; Issue a verifiable credential</title>
+<style>
+  :root { --navy:#0b1f3a; --ink:#1a1a1a; --muted:#666; --card:#fff; --bg:#f4f5f7; --danger:#b00020; --ok:#0a7d33; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); margin:0; }
+  .wrap { max-width: 640px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; color: var(--navy); }
+  p.sub { color: var(--muted); margin: 0 0 24px; font-size: 14px; }
+  fieldset { border: 1px solid #e3e5ea; border-radius: 12px; background: var(--card); padding: 16px 18px; margin: 0 0 16px; }
+  legend { font-weight: 600; font-size: 13px; color: var(--navy); padding: 0 6px; }
+  label { display: block; font-size: 13px; color: #333; margin: 10px 0 4px; }
+  input[type=text], input[type=url], input[type=file], select {
+    width: 100%; padding: 9px 10px; border: 1px solid #d8dae0; border-radius: 8px; font-size: 14px; background: #fff;
+  }
+  .checkline { display: flex; align-items: center; gap: 8px; font-size: 14px; margin: 6px 0; }
+  .checkline input { width: auto; }
+  button { cursor: pointer; border: 0; border-radius: 8px; padding: 10px 16px; font-size: 14px; font-weight: 600; }
+  button.primary { background: var(--navy); color: #fff; }
+  button.primary:disabled { background: #9aa4b8; cursor: not-allowed; }
+  button.secondary { background: #eef0f4; color: var(--navy); }
+  #issueBtn { width: 100%; margin-top: 4px; padding: 12px; font-size: 15px; }
+  .status { font-size: 13px; margin-top: 8px; min-height: 16px; }
+  .status.ok { color: var(--ok); }
+  .status.err { color: var(--danger); }
+  #result { margin-top: 20px; }
+  #result .card { background: var(--card); border-radius: 12px; padding: 18px; border: 1px solid #e3e5ea; }
+  #result img { max-width: 220px; display: block; margin: 12px 0; }
+  #result.err .card { border-color: var(--danger); }
+  code.small { font-size: 12px; background: #f0f1f4; padding: 2px 5px; border-radius: 4px; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>QRL &middot; Issue a verifiable credential</h1>
+  <p class="sub">Verify who you are, then mint a brand-recognizable, revocable QRL code.</p>
+
+  <form id="intakeForm" novalidate>
+    <fieldset>
+      <legend>1 &middot; Entity</legend>
+      <label for="entity">Entity / organization name</label>
+      <input type="text" id="entity" maxlength="120" required autocomplete="organization">
+
+      <label for="contact">Contact for identity verification (Cell Phone)</label>
+      <input type="text" id="contact" maxlength="200" required autocomplete="email">
+    </fieldset>
+
+    <fieldset>
+      <legend>2 &middot; Identity verification (KYC)</legend>
+      <button type="button" class="secondary" id="sendCodeBtn">Send verification code</button>
+      <div id="kycChallenge" hidden>
+        <label for="kycCode">Enter the code you received</label>
+        <input type="text" id="kycCode" maxlength="10" inputmode="numeric" autocomplete="one-time-code">
+        <button type="button" class="secondary" id="verifyCodeBtn" style="margin-top:8px">Verify code</button>
+      </div>
+      <p id="kycStatus" class="status"></p>
+    </fieldset>
+
+    <fieldset>
+      <legend>3 &middot; Verb (usage)</legend>
+
+      <label class="checkline"><input type="checkbox" class="usageMode" value="authenticate" id="modeAuthenticate"> Authenticate</label>
+      <p class="hint">Lets a third party prove a live, single-use round trip against this code just happened (challenge-response). No extra setup needed here.</p>
+
+      <label class="checkline"><input type="checkbox" class="usageMode" value="authorize" id="modeAuthorize"> Authorize</label>
+      <div id="authorizeActionsWrap" hidden>
+        <label for="authorizedActions">Actions this code may authorize (comma-separated)</label>
+        <input type="text" id="authorizedActions" maxlength="500" placeholder="e.g. entry, exit, payment">
+        <p class="hint">Required if Authorize is checked. Up to 20 actions, 100 characters each. Leaving this blank means the code will be issued but unable to authorize anything.</p>
+      </div>
+
+      <label class="checkline"><input type="checkbox" checked disabled> Verify</label>
+      <p class="hint">Always on for every QRL code &mdash; this cannot be turned off. Anyone who scans the code can confirm it is genuine and active.</p>
+    </fieldset>
+
+    <fieldset>
+      <legend>4 &middot; Service tier</legend>
+      <select id="assurance">
+        <option value="Authentic">Authentic</option>
+        <option value="Trusted">Trusted</option>
+        <option value="Certified">Certified</option>
+      </select>
+      <p class="hint">Authentic: standard issuance. Trusted: higher identity assurance at registration. Certified: highest assurance tier, subject to additional review.</p>
+    </fieldset>
+
+    <fieldset>
+      <legend>5 &middot; Destination</legend>
+      <label for="destination">Destination URL</label>
+      <input type="url" id="destination" maxlength="2048" required placeholder="https://example.com/your-page">
+      <p class="hint">Must be a plain http:// or https:// address. javascript:, data:, and file: links are rejected.</p>
+    </fieldset>
+
+    <fieldset>
+      <legend>6 &middot; Logo (optional)</legend>
+      <input type="file" id="logo" accept="image/png,image/jpeg">
+      <p class="hint">PNG or JPEG only, 5MB max. Files are re-checked server-side regardless of extension.</p>
+    </fieldset>
+
+    <fieldset>
+      <legend>7 &middot; Consent</legend>
+      <label class="checkline">
+        <input type="checkbox" id="consent" required>
+        I confirm I am authorized to register this entity and I agree to the QRL terms and disclaimer.
+      </label>
+    </fieldset>
+
+    <button type="submit" class="primary" id="issueBtn" disabled>Issue QRL</button>
+    <p class="hint" id="gateHint">Complete identity verification and consent above to enable issuance.</p>
+    <p class="status err" id="formError"></p>
+  </form>
+
+  <div id="result"></div>
+</div>
+
+<script>
+(function () {
+  const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]').content;
+  let kycProof = null;
+
+  const entityEl = document.getElementById('entity');
+  const contactEl = document.getElementById('contact');
+  const sendCodeBtn = document.getElementById('sendCodeBtn');
+  const kycChallenge = document.getElementById('kycChallenge');
+  const kycCodeEl = document.getElementById('kycCode');
+  const verifyCodeBtn = document.getElementById('verifyCodeBtn');
+  const kycStatus = document.getElementById('kycStatus');
+  const consentEl = document.getElementById('consent');
+  const issueBtn = document.getElementById('issueBtn');
+  const gateHint = document.getElementById('gateHint');
+  const resultEl = document.getElementById('result');
+  const form = document.getElementById('intakeForm');
+  const formError = document.getElementById('formError');
+  const modeAuthorizeEl = document.getElementById('modeAuthorize');
+  const authorizeActionsWrap = document.getElementById('authorizeActionsWrap');
+  const authorizedActionsEl = document.getElementById('authorizedActions');
+  const destinationEl = document.getElementById('destination');
+
+  let challengeId = null;
+
+  // "Authorize" needs a scope list to do anything real (see
+  // qrl_engine/registry.py's authorize() -- it denies every action for a
+  // credential with an empty authorized_actions list). Only show/require
+  // the field when the mode is actually selected.
+  modeAuthorizeEl.addEventListener('change', function () {
+    authorizeActionsWrap.hidden = !modeAuthorizeEl.checked;
+    if (!modeAuthorizeEl.checked) authorizedActionsEl.value = '';
+  });
+
+  function setStatus(el, msg, cls) {
+    el.textContent = msg;
+    el.className = 'status' + (cls ? ' ' + cls : '');
+  }
+
+  function updateGate() {
+    const ready = !!kycProof && consentEl.checked;
+    issueBtn.disabled = !ready;
+    gateHint.style.display = ready ? 'none' : 'block';
+  }
+
+  consentEl.addEventListener('change', updateGate);
+
+  sendCodeBtn.addEventListener('click', async function () {
+    const contact = contactEl.value.trim();
+    if (!contact) { setStatus(kycStatus, 'Enter a contact (email/phone) first.', 'err'); return; }
+    sendCodeBtn.disabled = true;
+    setStatus(kycStatus, 'Sending code…', '');
+    try {
+      const res = await fetch('/register/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF_TOKEN },
+        body: JSON.stringify({ contact: contact }),
+      });
+      const data = await res.json();
+      if (!res.ok) { setStatus(kycStatus, data.error || 'Could not send code.', 'err'); return; }
+      challengeId = data.challenge_id;
+      kycChallenge.hidden = false;
+      let msg = 'Code sent via ' + data.method + '.';
+      if (data.demo_code) msg += ' (demo code: ' + data.demo_code + ')';
+      setStatus(kycStatus, msg, 'ok');
+    } catch (e) {
+      setStatus(kycStatus, 'Network error sending code.', 'err');
+    } finally {
+      sendCodeBtn.disabled = false;
+    }
+  });
+
+  verifyCodeBtn.addEventListener('click', async function () {
+    const code = kycCodeEl.value.trim();
+    if (!challengeId || !code) { setStatus(kycStatus, 'Request a code and enter it first.', 'err'); return; }
+    verifyCodeBtn.disabled = true;
+    setStatus(kycStatus, 'Verifying…', '');
+    try {
+      const res = await fetch('/register/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF_TOKEN },
+        body: JSON.stringify({ challenge_id: challengeId, code: code }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) { setStatus(kycStatus, data.error || 'Verification failed.', 'err'); kycProof = null; updateGate(); return; }
+      kycProof = data.kyc_proof;
+      setStatus(kycStatus, 'Verified as ' + data.verified_contact + '.', 'ok');
+      updateGate();
+    } catch (e) {
+      setStatus(kycStatus, 'Network error verifying code.', 'err');
+    } finally {
+      verifyCodeBtn.disabled = false;
+    }
+  });
+
+  form.addEventListener('submit', async function (ev) {
+    ev.preventDefault();
+    resultEl.className = '';
+    resultEl.innerHTML = '';
+    setStatus(formError, '', '');
+    if (!kycProof) { setStatus(kycStatus, 'Complete identity verification first.', 'err'); return; }
+    if (!consentEl.checked) return;
+
+    // Client-side checks mirroring the server's required-field validation
+    // (server is still the source of truth -- this just avoids a round
+    // trip for the obvious cases and points at the specific field).
+    const entity = entityEl.value.trim();
+    const destination = destinationEl.value.trim();
+    if (!entity) { setStatus(formError, 'Entity / organization name is required.', 'err'); entityEl.focus(); return; }
+    if (!destination) { setStatus(formError, 'Destination URL is required.', 'err'); destinationEl.focus(); return; }
+    if (modeAuthorizeEl.checked && !authorizedActionsEl.value.trim()) {
+      setStatus(formError, 'Authorize is checked but no actions are listed -- add at least one action, or uncheck Authorize.', 'err');
+      authorizedActionsEl.focus();
+      return;
+    }
+
+    // "verify" is always included -- it's not optional (see the disabled
+    // checkbox above and registry.py's verify(), which never gates on
+    // usage_modes), so it's added here rather than left to a checkbox.
+    const modes = Array.from(document.querySelectorAll('.usageMode:checked')).map(function (c) { return c.value; });
+    if (modes.indexOf('verify') === -1) modes.push('verify');
+
+    const fd = new FormData();
+    fd.append('csrf_token', CSRF_TOKEN);
+    fd.append('kyc_proof', kycProof);
+    fd.append('entity', entity);
+    fd.append('destination', destination);
+    fd.append('usage_modes', modes.join(','));
+    fd.append('assurance', document.getElementById('assurance').value);
+    if (modeAuthorizeEl.checked) fd.append('authorized_actions', authorizedActionsEl.value.trim());
+    const logoFile = document.getElementById('logo').files[0];
+    if (logoFile) fd.append('logo', logoFile);
+
+    issueBtn.disabled = true;
+    issueBtn.textContent = 'Issuing…';
+    try {
+      const res = await fetch('/issue_form', { method: 'POST', body: fd });
+      const data = await res.json();
+      if (!res.ok) {
+        resultEl.className = 'err';
+        resultEl.innerHTML = '<div class="card"><b>Could not issue credential</b><p>' + (data.error || 'Unknown error') + '</p></div>';
+        return;
+      }
+      resultEl.innerHTML = '<div class="card"><b>Issued</b>' +
+        '<p>ID: <code class="small">' + data.id + '</code></p>' +
+        '<p>Resolver: <a href="' + data.resolver_url + '" target="_blank">' + data.resolver_url + '</a></p>' +
+        '<img src="' + data.image_url + '" alt="QRL code">' +
+        '</div>';
+    } catch (e) {
+      resultEl.className = 'err';
+      resultEl.innerHTML = '<div class="card"><b>Network error</b><p>Could not reach the server.</p></div>';
+    } finally {
+      issueBtn.textContent = 'Issue QRL';
+      updateGate();
+    }
+  });
+
+  updateGate();
+})();
+</script>
+</body>
+</html>
