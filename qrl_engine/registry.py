@@ -79,6 +79,30 @@ class Registry:
         self._challenges = challenges if challenges is not None else challenge_store.get_store()
 
     def _load_or_create_key(self) -> Ed25519PrivateKey:
+        """Loads the issuer's Ed25519 signing key. Prefers QRL_ISSUER_PRIVATE_KEY
+        (base64-encoded PKCS8 PEM bytes) for stateless/multi-instance hosts
+        (Cloud Run, any autoscaled container platform) where local disk is
+        NOT guaranteed to persist across restarts or be shared across
+        instances -- without this env var, each new instance would silently
+        generate its OWN random key, and credentials signed by one instance
+        would fail to verify on another. Falls back to the local key file
+        for single-instance/local-dev use (e.g. `make run`, Render's single
+        free-tier instance)."""
+        env_key = os.environ.get("QRL_ISSUER_PRIVATE_KEY", "").strip()
+        if env_key:
+            pem_bytes = base64.b64decode(env_key)
+            key = serialization.load_pem_private_key(pem_bytes, password=None)
+            if not isinstance(key, Ed25519PrivateKey):
+                raise ValueError(
+                    "QRL_ISSUER_PRIVATE_KEY must decode to an Ed25519 private key in "
+                    "PKCS8 PEM format, base64-encoded. Generate one with: "
+                    "python -c \"from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey; "
+                    "from cryptography.hazmat.primitives import serialization; import base64; "
+                    "k=Ed25519PrivateKey.generate(); "
+                    "print(base64.b64encode(k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())).decode())\""
+                )
+            return key
+
         if os.path.exists(self.key_path):
             with open(self.key_path, "rb") as f:
                 return serialization.load_pem_private_key(f.read(), password=None)
