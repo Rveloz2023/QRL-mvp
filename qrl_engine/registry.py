@@ -375,5 +375,68 @@ class Registry:
         self._persist_record(code_id)
         return True
 
+    def suspend(self, code_id: str, reason: str = "suspended") -> bool:
+        """Reversible hold, distinct from revoke(): intended for anomaly
+        review / manual hold, not permanent withdrawal. Only moves an
+        ACTIVE credential to suspended -- a revoked credential cannot be
+        suspended (revocation is final; use reinstate() only from
+        suspended, never from revoked)."""
+        record = self._store.get(code_id)
+        if record is None or record["status"] != "active":
+            return False
+        record["status"] = "suspended"
+        record["events"].append({"t": int(time.time()), "e": "suspended", "reason": reason})
+        record["signature"] = self._sign(record)
+        self._persist_record(code_id)
+        return True
+
+    def reinstate(self, code_id: str, reason: str = "reinstated") -> bool:
+        """Returns a SUSPENDED credential to active. Deliberately does NOT
+        accept a revoked credential -- revocation has no reinstate path in
+        this MVP, matching the "revocation is final" model used elsewhere
+        (registry.py module docstring / hostile_report.md)."""
+        record = self._store.get(code_id)
+        if record is None or record["status"] != "suspended":
+            return False
+        record["status"] = "active"
+        record["events"].append({"t": int(time.time()), "e": "reinstated", "reason": reason})
+        record["signature"] = self._sign(record)
+        self._persist_record(code_id)
+        return True
+
     def resolve_url(self, code_id: str) -> str:
         return RESOLVER_BASE + code_id
+
+    # ---------------- generic signed-payload helpers ----------------
+    #
+    # Used by qrl_engine/authorization_state.py to sign the DYNAMIC
+    # authorization-state response (color/label/state code) with the same
+    # Ed25519 key that signs registry records -- but as a SEPARATE signed
+    # object, not a mutation of the record itself. This lets a state
+    # response be transmitted/verified independently of the record (e.g.
+    # to a third-party scanner app) while still tracing back to the same
+    # issuer key and rotation history.
+
+    def sign_payload(self, payload: dict) -> str:
+        """Sign an arbitrary dict with the CURRENT signing key. Returns hex
+        signature. Caller is responsible for canonicalizing/serializing
+        `payload` the same way every time (see _canonical)."""
+        return self._key.sign(_canonical(payload)).hex()
+
+    def verify_payload(self, payload: dict, signature_hex: str) -> bool:
+        """Verify an arbitrary dict's signature against the current key OR
+        any retired key (so state responses signed before a key rotation
+        still verify), mirroring _signature_valid()'s behavior for
+        registry records."""
+        try:
+            sig = bytes.fromhex(signature_hex)
+        except Exception:
+            return False
+        msg = _canonical(payload)
+        for pk in self._verify_keys:
+            try:
+                pk.verify(sig, msg)
+                return True
+            except Exception:
+                continue
+        return False

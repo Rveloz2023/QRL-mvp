@@ -13,6 +13,7 @@ from PIL import Image
 from qrl_engine.analytics import ScanLog
 from qrl_engine import kyc
 from qrl_engine import security
+from qrl_engine import authorization_state as astate
 
 BASE_URL = os.environ.get("BASE_URL", "http://127.0.0.1:8000")
 app = Flask(__name__)
@@ -292,11 +293,41 @@ def api_revoke(code_id):
     return jsonify({"revoked": reg.revoke(code_id, request.args.get("reason", "revoked"))})
 
 
+@app.post("/api/suspend/<code_id>")
+@csrf.exempt  # machine/API endpoint (same reasoning as /issue).
+@limiter.limit("10 per minute")  # throttle admin brute-force
+@require_admin
+def api_suspend(code_id):
+    return jsonify({"suspended": reg.suspend(code_id, request.args.get("reason", "suspended"))})
+
+
+@app.post("/api/reinstate/<code_id>")
+@csrf.exempt  # machine/API endpoint (same reasoning as /issue).
+@limiter.limit("10 per minute")  # throttle admin brute-force
+@require_admin
+def api_reinstate(code_id):
+    return jsonify({"reinstated": reg.reinstate(code_id, request.args.get("reason", "reinstated"))})
+
+
 @app.post("/dash/revoke/<code_id>")
 @limiter.limit("10 per minute")  # throttle admin brute-force
 @require_admin
 def dash_revoke(code_id):
     reg.revoke(code_id, "revoked via dashboard"); return redirect("/dashboard")
+
+
+@app.post("/dash/suspend/<code_id>")
+@limiter.limit("10 per minute")  # throttle admin brute-force
+@require_admin
+def dash_suspend(code_id):
+    reg.suspend(code_id, "suspended via dashboard"); return redirect("/dashboard")
+
+
+@app.post("/dash/reinstate/<code_id>")
+@limiter.limit("10 per minute")  # throttle admin brute-force
+@require_admin
+def dash_reinstate(code_id):
+    reg.reinstate(code_id, "reinstated via dashboard"); return redirect("/dashboard")
 
 
 @app.get("/api/stats")
@@ -374,33 +405,56 @@ def resolve(code_id):
     log.log(code_id, request.headers.get("User-Agent", ""), request.remote_addr or "", v.reason)
     rec = reg._store.get(code_id) or {}
     vinfo = rec.get("verified") or None
+    state = astate.build_signed_state(reg, code_id, v)
     if v.reason == "unknown":
-        return Response(_page("Unknown code", "#b00020", "This code is not registered. Do not trust it.",
+        return Response(_page(state, "This code is not registered. Do not trust it.",
                               None, None, None, None), mimetype="text/html", status=404)
     if not v.ok:
-        return Response(_page(f"NOT valid ({v.reason})", "#b00020",
-                              "This credential is not currently valid. Trust withdrawn.",
+        return Response(_page(state, "This credential is not currently valid. Trust withdrawn.",
                               v.entity, None, v.status, vinfo), mimetype="text/html")
-    return Response(_page("Verified", "#0a7d33", "This is a genuine, registry-verified credential.",
+    return Response(_page(state, "This is a genuine, registry-verified credential.",
                           v.entity, v.assurance, "; ".join(v.usage_modes), vinfo), mimetype="text/html")
 
 
-def _page(headline, color, sub, entity, assurance, detail, vinfo):
+@app.get("/api/state/<code_id>")
+@limiter.limit("60 per minute")
+def api_state(code_id):
+    """Machine-readable dynamic authorization state for scanner apps/
+    integrations -- the signed { state, color, label, credential_id,
+    timestamp, nonce, signature } object described in
+    QRL_Patent_Mechanism_Specification_v1.docx Section 6 (claim family L).
+    A caller can independently verify this response's signature via
+    qrl_engine.authorization_state.verify_state_signature() without
+    trusting the transport alone."""
+    v = reg.verify(code_id)
+    log.log(code_id, request.headers.get("User-Agent", ""), request.remote_addr or "", v.reason)
+    return jsonify(astate.build_signed_state(reg, code_id, v))
+
+
+def _page(state, sub, entity, assurance, detail, vinfo):
     # SECURITY: escape() every user-derived field. entity, detail and the
     # verified-contact/method are free text that reached us from issuance;
     # this page is public (shown to every scanner), so an unescaped value is
-    # stored XSS on the trust surface itself. headline/color/sub are internal
-    # constants and safe.
+    # stored XSS on the trust surface itself. `state` fields (color/label)
+    # come from the fixed, internal _STATE_TABLE in authorization_state.py
+    # -- never from user input -- so they're safe to interpolate directly.
     rows = ""
     if entity:    rows += f"<tr><td>Entity</td><td><b>{escape(entity)}</b></td></tr>"
     if assurance: rows += f"<tr><td>Assurance</td><td>{escape(assurance)}</td></tr>"
     if detail:    rows += f"<tr><td>Detail</td><td>{escape(detail)}</td></tr>"
     if vinfo:     rows += f"<tr><td>Registrant verified</td><td>{escape(vinfo['contact'])} &middot; {escape(vinfo['method'])}</td></tr>"
-    icon = "✓" if color == "#0a7d33" else "⚠"
+    color = state["color"]
+    color_hex = {
+        "green": "#0a7d33", "blue": "#0b57d0", "yellow": "#c79100",
+        "orange": "#c2560a", "red": "#b00020", "purple": "#6a1b9a", "black": "#1a1a1a",
+    }.get(color, "#1a1a1a")
+    icon = {"green": "\u2713", "blue": "\u2139", "yellow": "\u26a0",
+            "orange": "\u26a0", "red": "\u26a0", "purple": "\u26a0", "black": "\u2715"}.get(color, "\u26a0")
+    headline = state["label"]
     return f"""<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
 <title>QRL verification</title><body style="font-family:system-ui;margin:0;background:#f4f5f7">
 <div style="max-width:420px;margin:0 auto;padding:24px">
-<div style="background:{color};color:#fff;border-radius:16px;padding:22px 20px;text-align:center">
+<div style="background:{color_hex};color:#fff;border-radius:16px;padding:22px 20px;text-align:center">
 <div style="font-size:40px;line-height:1">{icon}</div>
 <div style="font-size:22px;font-weight:700;margin-top:6px">{headline}</div>
 <div style="opacity:.9;margin-top:6px;font-size:14px">{sub}</div></div>

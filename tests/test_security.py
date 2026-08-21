@@ -332,7 +332,11 @@ def test_api_revoke_with_correct_credentials_actually_revokes(client, admin_env)
     # and the resolver now shows it as revoked (public route, no auth needed)
     r = client.get(f"/c/{code_id}")
     assert r.status_code == 200
-    assert b"NOT valid" in r.data
+    # NOTE: the resolver page now shows the specific dynamic authorization
+    # state label ("Revoked") rather than a generic "NOT valid (reason)"
+    # string -- see qrl_engine/authorization_state.py. This is the intended
+    # behavior of the state-layer upgrade, not a regression.
+    assert b"Revoked" in r.data
 
 
 def test_real_png_logo_is_accepted(client):
