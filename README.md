@@ -63,8 +63,10 @@ Equivalent manual steps, if you'd rather not use `make`:
 `qrl_engine/registry.py` and `qrl_engine/analytics.py` use a real Supabase
 Postgres project (via direct PostgREST REST calls, no `supabase-py`
 dependency) when `SUPABASE_URL` and `SUPABASE_KEY` env vars are both set;
-otherwise they transparently fall back to the local Fernet-encrypted JSON
-stop-gap, so nothing breaks in a plain local run or in tests.
+otherwise they transparently fall back to the local AES-256-GCM-encrypted
+JSON stop-gap, so nothing breaks in a plain local run or in tests. (Files
+from the earlier Fernet/AES-128 stop-gap are still read transparently for a
+smooth upgrade, then rewritten in the new format on next save.)
 
     export SUPABASE_URL="https://<project-ref>.supabase.co"
     export SUPABASE_KEY="<legacy anon JWT key -- see note below on key format>"
@@ -166,7 +168,7 @@ evaluation and not locked.
   per-module synthesis (Stage C) is future work; swaps into engine._overlay_logo
   without touching the gate/registry/revocation.
 - Registry storage: real Supabase Postgres when `SUPABASE_URL`/`SUPABASE_KEY`
-  are set (see "Supabase" section above), local Fernet-encrypted JSON
+  are set (see "Supabase" section above), local AES-256-GCM-encrypted JSON
   otherwise. The Supabase network path is schema-verified and
   mock-server-tested but not yet live-round-trip-tested (sandbox network
   restriction, see above). Registrant KYC via Twilio Verify (adapter already

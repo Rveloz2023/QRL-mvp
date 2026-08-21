@@ -100,7 +100,19 @@ def _security_headers(resp):
     # on HTTPS (issue/revoke forms). Cross-site referrers are still withheld.
     resp.headers.setdefault("Referrer-Policy", "same-origin")
     if is_production:
-        resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        # NOTE on TLS version: Render manages TLS termination at its edge and
+        # does not expose a minimum-TLS-version / cipher-suite control to the
+        # app (confirmed against Render's docs + community reports, 2026-08).
+        # This header is the strongest TLS-adjacent control available at the
+        # app layer: max-age >= 1yr + includeSubDomains satisfy the technical
+        # requirements for HSTS preload-list eligibility. The `preload`
+        # directive alone does NOT submit the domain -- that is a separate,
+        # deliberate step at https://hstspreload.org/, and is close to
+        # irreversible (removal from browsers' preload lists takes months).
+        # Don't submit until BASE_URL is a final, stable custom domain.
+        resp.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload"
+        )
     return resp
 
 reg = Registry(store_path="registry.json", key_path="issuer_key.pem")

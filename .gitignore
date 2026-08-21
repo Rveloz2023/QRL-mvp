@@ -12,6 +12,7 @@ build/
 dist/
 *.egg-info/
 *.key
+*.aes256
 
 # Real environment secrets — never commit (template .env.example IS tracked)
 .env

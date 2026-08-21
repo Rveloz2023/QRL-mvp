@@ -5,9 +5,13 @@ Two responsibilities live here:
   1. Input validation / sanitization for anything that reaches the registry,
      the resolver page, or disk (destination URLs, free-text fields, logo
      uploads).
-  2. A best-effort at-rest encryption stop-gap for the local JSON stores
-     (registry.json / scans.json) using Fernet symmetric encryption, until
-     the real Supabase migration lands.
+  2. At-rest encryption for the local JSON stores (registry.json /
+     scans.json) using AES-256-GCM, until the real Supabase migration lands.
+     Upgraded from an earlier Fernet-based (AES-128-CBC+HMAC) stop-gap on
+     2026-08-20 to genuinely match the project's stated AES-256 crypto
+     floor. Old Fernet-encrypted files and legacy plaintext files are still
+     transparently READ (so no data loss on upgrade) but every SAVE from
+     this point forward writes the new AES-256-GCM envelope format.
 
 Nothing here is meant to be a long-term substitute for a real KMS-backed
 encryption story — see the module docstring notes on that near the bottom.
@@ -21,9 +25,12 @@ import os
 import re
 import secrets
 import sys
+from typing import Optional
 from urllib.parse import urlparse
 
+from cryptography.exceptions import InvalidTag
 from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from PIL import Image
 
 
@@ -170,66 +177,127 @@ def validate_logo_file(file_storage):
 
 
 # ---------------------------------------------------------------------------
-# At-rest encryption stop-gap for local JSON stores
+# At-rest encryption for local JSON stores (AES-256-GCM)
 #
-# This is a stop-gap, not a real KMS story: the Fernet key is a local file
-# living next to the data it protects. That defends against e.g. someone
-# grabbing a stray copy of registry.json/scans.json off a backup or a
-# misconfigured static file share without also grabbing the key file — it
-# does NOT defend against an attacker with full filesystem access to the
-# server (they can read the key file too). Real encryption-at-rest with
-# proper key separation/rotation belongs to the Supabase migration.
+# This is still a filesystem-key stop-gap, not a real KMS story: the AES key
+# is a local file (or env var) living next to the data it protects. That
+# defends against e.g. someone grabbing a stray copy of registry.json/
+# scans.json off a backup or a misconfigured static file share without also
+# grabbing the key file/env — it does NOT defend against an attacker with
+# full filesystem/process access to the server (they can read the key too).
+# Real encryption-at-rest with proper key separation/rotation (KMS/HSM)
+# belongs to the Supabase migration.
+#
+# Envelope format (what save_encrypted_json writes, newest first):
+#   b"QRLGCM1" + 12-byte nonce + AES-256-GCM ciphertext (tag included)
+# Read path also transparently handles, in order:
+#   - legacy Fernet ciphertext (AES-128-CBC+HMAC) from the pre-2026-08-20
+#     stop-gap, IF a legacy Fernet key file is still present
+#   - legacy plaintext JSON (pre-encryption files)
+# Every save from this point forward always writes the new AES-256-GCM
+# envelope — legacy formats are read-once-then-upgraded.
 # ---------------------------------------------------------------------------
 
-def _load_or_create_fernet_key(key_path: str) -> Fernet:
-    # SECURITY: Check for env-var-backed key first (better for production).
-    # If QRL_FERNET_KEY env var is set, use it directly (no filesystem key file needed).
+_GCM_MAGIC = b"QRLGCM1"
+_GCM_NONCE_LEN = 12  # 96-bit nonce, the standard/recommended size for AES-GCM
+AES256_KEY_LEN = 32  # 256 bits
+
+
+def _load_or_create_aes256_key(key_path: str) -> bytes:
+    """Returns a raw 32-byte (256-bit) AES key. Prefers QRL_AES256_KEY env
+    var (base64-encoded 32 raw bytes) for production; falls back to a local
+    key file (generated once, chmod 600 best-effort)."""
+    env_key = os.environ.get("QRL_AES256_KEY", "").strip()
+    if env_key:
+        import base64
+        key = base64.b64decode(env_key)
+        if len(key) != AES256_KEY_LEN:
+            raise ValueError(
+                f"QRL_AES256_KEY must decode to exactly {AES256_KEY_LEN} bytes "
+                f"(got {len(key)}). Generate one with: "
+                f"python -c \"import os,base64;print(base64.b64encode(os.urandom(32)).decode())\""
+            )
+        return key
+
+    aes_key_path = key_path + ".aes256"
+    if os.path.exists(aes_key_path):
+        with open(aes_key_path, "rb") as f:
+            key = f.read()
+        if len(key) != AES256_KEY_LEN:
+            raise ValueError(f"corrupt AES-256 key file at {aes_key_path}: expected 32 bytes, got {len(key)}")
+        return key
+
+    key = os.urandom(AES256_KEY_LEN)
+    with open(aes_key_path, "wb") as f:
+        f.write(key)
+    try:
+        os.chmod(aes_key_path, 0o600)
+    except OSError:
+        pass  # best-effort; not all filesystems support chmod (e.g. some CI/Windows)
+    return key
+
+
+def _load_legacy_fernet_key(key_path: str) -> Optional["Fernet"]:
+    """Only used for reading old-format files during the upgrade window.
+    Never used to write. Returns None if no legacy key material exists."""
     env_key = os.environ.get("QRL_FERNET_KEY", "").strip()
     if env_key:
         return Fernet(env_key.encode() if isinstance(env_key, str) else env_key)
-
-    # Fall back to file-based key (warning: not ideal for production).
     if os.path.exists(key_path):
         with open(key_path, "rb") as f:
             key = f.read().strip()
-    else:
-        key = Fernet.generate_key()
-        with open(key_path, "wb") as f:
-            f.write(key)
         try:
-            os.chmod(key_path, 0o600)
-        except OSError:
-            pass  # best-effort; not all filesystems support chmod (e.g. some CI/Windows)
-    return Fernet(key)
+            return Fernet(key)
+        except Exception:
+            return None
+    return None
 
 
 def load_encrypted_json(path: str, key_path: str, default):
-    """Load a JSON document that is encrypted at rest with Fernet. If the
-    file doesn't exist yet, returns `default`. Transparently reads a legacy
-    plaintext JSON file (from before this stop-gap existed) so upgrades
-    don't lose data — the next save_encrypted_json() call rewrites it
-    encrypted."""
+    """Load a JSON document encrypted at rest. If the file doesn't exist
+    yet, returns `default`. Handles three formats transparently, newest
+    first: current AES-256-GCM envelope, legacy Fernet ciphertext, legacy
+    plaintext JSON. Whatever format is read, the caller's next
+    save_encrypted_json() call rewrites it in the current AES-256-GCM
+    format."""
     if not os.path.exists(path):
         return default
-    fernet = _load_or_create_fernet_key(key_path)
     with open(path, "rb") as f:
         raw = f.read()
     if not raw:
         return default
-    try:
-        plaintext = fernet.decrypt(raw)
+
+    if raw.startswith(_GCM_MAGIC):
+        key = _load_or_create_aes256_key(key_path)
+        nonce = raw[len(_GCM_MAGIC):len(_GCM_MAGIC) + _GCM_NONCE_LEN]
+        ciphertext = raw[len(_GCM_MAGIC) + _GCM_NONCE_LEN:]
+        aesgcm = AESGCM(key)
+        plaintext = aesgcm.decrypt(nonce, ciphertext, None)
         return json.loads(plaintext)
-    except InvalidToken:
-        # Legacy plaintext (or foreign-key-encrypted) file. Best-effort parse
-        # as plain JSON; caller's next save will re-encrypt it going forward.
-        return json.loads(raw)
+
+    # Not our current envelope -- try legacy Fernet, then legacy plaintext.
+    fernet = _load_legacy_fernet_key(key_path)
+    if fernet is not None:
+        try:
+            plaintext = fernet.decrypt(raw)
+            return json.loads(plaintext)
+        except InvalidToken:
+            pass  # fall through to plaintext attempt
+
+    # Legacy plaintext (from before any encryption stop-gap existed).
+    return json.loads(raw)
 
 
 def save_encrypted_json(path: str, key_path: str, data) -> None:
-    fernet = _load_or_create_fernet_key(key_path)
+    """Always writes the current AES-256-GCM envelope format, regardless of
+    what format the data was previously stored in."""
+    key = _load_or_create_aes256_key(key_path)
     raw = json.dumps(data, indent=2).encode()
+    nonce = os.urandom(_GCM_NONCE_LEN)
+    aesgcm = AESGCM(key)
+    ciphertext = aesgcm.encrypt(nonce, raw, None)
     with open(path, "wb") as f:
-        f.write(fernet.encrypt(raw))
+        f.write(_GCM_MAGIC + nonce + ciphertext)
 
 
 # ---------------------------------------------------------------------------
