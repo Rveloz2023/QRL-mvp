@@ -120,6 +120,8 @@
     fd.append('usage_modes', modes.join(','));
     fd.append('assurance', document.getElementById('assurance').value);
     if (modeAuthorizeEl.checked) fd.append('authorized_actions', authorizedActionsEl.value.trim());
+    const marketingConsentEl = document.getElementById('marketingConsent');
+    fd.append('marketing_consent', (marketingConsentEl && marketingConsentEl.checked) ? 'true' : 'false');
     const logoFile = document.getElementById('logo').files[0];
     if (logoFile) fd.append('logo', logoFile);
 

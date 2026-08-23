@@ -219,8 +219,10 @@ def issue():
     except security.ValidationError as e:
         return jsonify({"error": str(e)}), 400
     verified = {"contact": kyc.mask(proof["c"]), "method": proof["m"], "at": int(time.time())}
+    marketing_consent = bool(d.get("marketing_consent", False))
     code_id, _, record = reg.issue(entity, destination, usage_modes, assurance, verified=verified,
-                                    authorized_actions=authorized_actions)
+                                    authorized_actions=authorized_actions,
+                                    marketing_consent=marketing_consent)
     url = f"{BASE_URL}/c/{code_id}"
     img, rep = generate_qrl(url, logo=demo_logo(entity[:14]))
     _images[code_id] = _png(img)
@@ -384,8 +386,12 @@ def issue_form():
     except security.ValidationError as e:
         return jsonify({"error": str(e)}), 400
     verified = {"contact": kyc.mask(proof["c"]), "method": proof["m"], "at": int(time.time())}
+    # Checkbox semantics: JS explicitly sends "true"/"false" (see intake.js),
+    # but tolerate the native unchecked-box-omitted case too, defensively.
+    marketing_consent = request.form.get("marketing_consent", "false").strip().lower() == "true"
     code_id, _, record = reg.issue(entity, dest, modes, assurance, verified=verified,
-                                    authorized_actions=authorized_actions)
+                                    authorized_actions=authorized_actions,
+                                    marketing_consent=marketing_consent)
     url = f"{BASE_URL}/c/{code_id}"
     # use uploaded logo if provided (validated as a real, size-capped PNG/JPEG), else a placeholder mark
     f = request.files.get("logo")

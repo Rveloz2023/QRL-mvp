@@ -189,18 +189,23 @@ class Registry:
         code (and app.py's dashboard, which reads reg._store directly)
         already expects.
 
-        NOTE on `authorized_actions` (added for the authorize protocol):
-        this READ path is safe against an un-migrated Supabase project --
-        .get(..., []) means old rows just come back with no authorized
-        actions instead of raising. The WRITE path is NOT automatically
-        safe: _record_to_row() below always includes an authorized_actions
-        key, and PostgREST rejects an upsert/insert payload that names a
-        column the table doesn't have. So issuing or revoking ANY
-        credential against a live Supabase project will start failing the
-        moment this code ships, unless the `authorized_actions` column has
+        NOTE on `authorized_actions` (added for the authorize protocol) and
+        `marketing_consent`/`marketing_consent_at` (added for the optional
+        promotional-contact opt-in): this READ path is safe against an
+        un-migrated Supabase project -- .get(..., default) means old rows
+        just come back with the field's safe default instead of raising.
+        The WRITE path is NOT automatically safe: _record_to_row() below
+        always includes these keys, and PostgREST rejects an upsert/insert
+        payload that names a column the table doesn't have. So issuing or
+        revoking ANY credential against a live Supabase project will start
+        failing the moment this code ships, unless these columns have
         already been added first. Run this migration before deploying:
             ALTER TABLE credentials
               ADD COLUMN IF NOT EXISTS authorized_actions jsonb DEFAULT '[]'::jsonb;
+            ALTER TABLE credentials
+              ADD COLUMN IF NOT EXISTS marketing_consent boolean DEFAULT false;
+            ALTER TABLE credentials
+              ADD COLUMN IF NOT EXISTS marketing_consent_at bigint DEFAULT NULL;
         (Not applied from this build environment -- Supabase's REST API is
         outside this sandbox's network allowlist, same limitation noted
         elsewhere in this repo. Confirmed only against the local-JSON path
@@ -211,6 +216,8 @@ class Registry:
             "usage_modes": row["usage_modes"], "assurance": row["assurance"],
             "verified": row.get("verified"), "options": row.get("options") or [],
             "authorized_actions": row.get("authorized_actions") or [],
+            "marketing_consent": row.get("marketing_consent") or False,
+            "marketing_consent_at": row.get("marketing_consent_at"),
             "status": row["status"], "created": row["created"],
             "events": row["events"], "signature": row["signature"],
         }
@@ -222,6 +229,8 @@ class Registry:
             "usage_modes": record["usage_modes"], "assurance": record["assurance"],
             "verified": record.get("verified"), "options": record.get("options") or [],
             "authorized_actions": record.get("authorized_actions") or [],
+            "marketing_consent": record.get("marketing_consent") or False,
+            "marketing_consent_at": record.get("marketing_consent_at"),
             "status": record["status"], "created": record["created"],
             "events": record["events"], "signature": record["signature"],
         }
@@ -246,7 +255,7 @@ class Registry:
 
     def issue(self, entity: str, destination: str, usage_modes: Optional[list] = None,
               assurance: str = "Authentic", verified: Optional[dict] = None, options: Optional[list] = None,
-              authorized_actions: Optional[list] = None) -> tuple[str, str, dict]:
+              authorized_actions: Optional[list] = None, marketing_consent: bool = False) -> tuple[str, str, dict]:
         code_id = uuid.uuid4().hex[:12]
         record = {
             "id": code_id, "entity": entity, "destination": destination,
@@ -256,6 +265,17 @@ class Registry:
             # scope for the authorize() protocol -- only meaningful (and
             # only checked) when "authorize" is in usage_modes.
             "authorized_actions": authorized_actions or [],
+            # SEPARATE, optional opt-in for promotional contact -- deliberately
+            # independent of credential validity/status (mirrors the payment/
+            # subscription separation decided earlier: a marketing preference
+            # must never gate or affect whether a credential verifies/
+            # authorizes/authenticates). Only True when the person explicitly
+            # checked the (unchecked-by-default) marketing consent box; the
+            # timestamp exists so there's a real, defensible record of WHEN
+            # consent was given, not just that it was. A future marketing
+            # agent reads this field; nothing in this codebase acts on it.
+            "marketing_consent": bool(marketing_consent),
+            "marketing_consent_at": int(time.time()) if marketing_consent else None,
             "status": "active", "created": int(time.time()),
             "events": [{"t": int(time.time()), "e": "issued"}],
         }
