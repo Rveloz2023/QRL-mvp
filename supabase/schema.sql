@@ -15,6 +15,8 @@ create table if not exists public.credentials (
   verified           jsonb,                                   -- masked contact only (no raw PII)
   options            jsonb not null default '[]'::jsonb,
   authorized_actions jsonb not null default '[]'::jsonb,      -- scope for the authorize() protocol
+  marketing_consent    boolean not null default false,        -- separate, optional promotional-contact opt-in
+  marketing_consent_at bigint,                                -- epoch seconds; NULL unless consent given
   created            bigint not null,
   events             jsonb not null default '[]'::jsonb,      -- append-style audit trail
   signature          text  not null,                          -- Ed25519 signature over the canonical record
@@ -22,6 +24,12 @@ create table if not exists public.credentials (
 );
 comment on table public.credentials is
   'QRL signed/revocable credential registry (Ed25519-signed governing records).';
+
+-- Idempotent for existing (pre-2026-08-21) projects where the table already
+-- existed without these two columns -- safe no-op if already present via
+-- the CREATE TABLE above (e.g. a brand-new project).
+alter table public.credentials add column if not exists marketing_consent boolean not null default false;
+alter table public.credentials add column if not exists marketing_consent_at bigint;
 
 -- ============================ scan_events ============================
 create table if not exists public.scan_events (

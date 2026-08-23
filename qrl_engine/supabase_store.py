@@ -10,16 +10,19 @@ otherwise callers (Registry, ScanLog) fall back to the local encrypted-JSON
 stop-gap (qrl_engine/security.py). This means existing tests, and any local
 dev run without Supabase configured, are completely unaffected.
 
-Security note: SUPABASE_KEY here is expected to be the anon/publishable key
-(the service_role key is deliberately never exposed by the Supabase MCP
-management tools, and shouldn't be pasted into a repo/env by hand either
-without a real secrets story). Because this app is a trusted backend, not a
-browser client, the RLS policies on `credentials` and `scan_events`
-(see migration 001_qrl_registry_and_scans.sql) grant the anon role the
-specific select/insert/update this service needs -- no delete, and nothing
-broader. This is an appropriate tradeoff for a pre-launch MVP with no public
-traffic yet; before real user data flows through this, swap to a
-service_role key held in a proper secret store and drop the anon RLS grants.
+Security note (corrected 2026-08-21 -- an earlier version of this docstring
+incorrectly said to use the anon/publishable key; that contradicted the
+actual database design in supabase/schema.sql and would have failed every
+request): SUPABASE_KEY here MUST be the service_role key, not anon. The
+schema enables RLS with NO policies granted to anon/authenticated
+(`revoke all on ... from anon, authenticated`) -- by design, only the
+service_role key (which bypasses RLS entirely) can read/write these tables.
+This is the correct model for this app specifically because the Flask
+backend is a trusted server-side service that never runs in a browser or is
+otherwise exposed directly to end users; there is no client-side code that
+would need the more restricted anon key. Treat the service_role key as a
+fully privileged secret -- same handling as any other production credential
+(env var / secret manager, never committed, never logged).
 """
 from __future__ import annotations
 
