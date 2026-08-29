@@ -14,6 +14,7 @@ from qrl_engine.analytics import ScanLog
 from qrl_engine import kyc
 from qrl_engine import security
 from qrl_engine import authorization_state as astate
+from qrl_engine.image_store import ImageStore
 
 BASE_URL = os.environ.get("BASE_URL", "http://127.0.0.1:8000")
 app = Flask(__name__)
@@ -128,7 +129,10 @@ if is_production and getattr(verifier, "method", "mock") == "mock":
         "FATAL: MockVerifier is active in production. Configure a real KYC verifier "
         "(set TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN / TWILIO_VERIFY_SID) before deploying."
     )
-_images = {}
+# Persistent image storage (Supabase, or local AES-256-GCM-encrypted JSON
+# fallback) -- replaces a prior in-memory-only dict that lost every image
+# on restart and never shared data across multiple Cloud Run instances.
+img_store = ImageStore(store_path="images.json", key_path="images.json.key")
 
 
 @app.errorhandler(CSRFError)
@@ -225,7 +229,7 @@ def issue():
                                     marketing_consent=marketing_consent)
     url = f"{BASE_URL}/c/{code_id}"
     img, rep = generate_qrl(url, logo=demo_logo(entity[:14]))
-    _images[code_id] = _png(img)
+    img_store.save(f"qr:{code_id}", _png(img))
     return jsonify({"id": code_id, "resolver_url": url, "image_url": f"{BASE_URL}/qr/{code_id}.png",
                     "verified": verified,
                     "gate": {"decodes_ok": rep.ok, "ecc": rep.ecc_level,
@@ -234,8 +238,23 @@ def issue():
 
 @app.get("/qr/<code_id>.png")
 def qr_png(code_id):
-    if code_id not in _images: abort(404)
-    return send_file(io.BytesIO(_images[code_id]), mimetype="image/png")
+    data = img_store.get(f"qr:{code_id}")
+    if data is None: abort(404)
+    return send_file(io.BytesIO(data), mimetype="image/png")
+
+
+@app.get("/photo/<code_id>.png")
+def photo_png(code_id):
+    """Serves a member's identity photo, if one was captured at issuance
+    (mandatory for authorize-mode credentials, never present for verify-
+    mode ones). Deliberately does NOT check the credential's current
+    validity/status here -- staff need to see the photo to visually
+    compare it to the person in front of them regardless of whether the
+    scan result is green or red, since a revoked/suspended person showing
+    up is exactly the case where confirming identity matters most."""
+    data = img_store.get(f"photo:{code_id}")
+    if data is None: abort(404)
+    return send_file(io.BytesIO(data), mimetype="image/png")
 
 
 @app.get("/api/verify/<code_id>")
@@ -385,6 +404,17 @@ def issue_form():
         authorized_actions = security.validate_authorized_actions(request.form.get("authorized_actions", ""))
     except security.ValidationError as e:
         return jsonify({"error": str(e)}), 400
+
+    # Member photo: OPTIONAL for every usage mode (reversed 2026-08-28 --
+    # was briefly mandatory for authorize-mode, but Authorize should behave
+    # the same as Authenticate/Verify here: issuance always succeeds, with
+    # or without a photo. If provided, it's still used -- see the
+    # use_cover_fit branch below -- just never required.
+    try:
+        photo = security.validate_logo_file(request.files.get("photo"))
+    except security.ValidationError as e:
+        return jsonify({"error": f"photo: {e}"}), 400
+
     verified = {"contact": kyc.mask(proof["c"]), "method": proof["m"], "at": int(time.time())}
     # Checkbox semantics: JS explicitly sends "true"/"false" (see intake.js),
     # but tolerate the native unchecked-box-omitted case too, defensively.
@@ -399,9 +429,25 @@ def issue_form():
         logo = security.validate_logo_file(f) or demo_logo(entity[:14])
     except security.ValidationError as e:
         return jsonify({"error": str(e)}), 400
-    img, rep = generate_qrl(url, logo=logo)
-    _images[code_id] = _png(img)
+    # 2026-08-28 design decision: for authorize-mode (access-control)
+    # credentials, the member photo REPLACES the business logo in the QR
+    # graphic entirely -- the photo is what matters for staff confirming
+    # identity at the point of entry, and cramming both a logo and a face
+    # into the same small center area would both look cluttered and risk
+    # the verification gate (dual-decoder + stress test) failing more
+    # often as that area gets busier. use_cover_fit=True crops the photo
+    # to completely fill the space (see _overlay_photo() in engine.py),
+    # rather than the logo's contain-fit, which is correct for a face but
+    # would be wrong for a business logo.
+    if "authorize" in modes and photo is not None:
+        img, rep = generate_qrl(url, logo=photo, use_cover_fit=True)
+    else:
+        img, rep = generate_qrl(url, logo=logo)
+    img_store.save(f"qr:{code_id}", _png(img))
+    if photo is not None:
+        img_store.save(f"photo:{code_id}", _png(photo))
     return jsonify({"id": code_id, "resolver_url": url, "image_url": f"{BASE_URL}/qr/{code_id}.png",
+                    "has_photo": photo is not None,
                     "gate": {"ecc": rep.ecc_level, "logo_coverage": rep.logo_coverage, "target_met": rep.target_met}})
 
 
@@ -412,14 +458,19 @@ def resolve(code_id):
     rec = reg._store.get(code_id) or {}
     vinfo = rec.get("verified") or None
     state = astate.build_signed_state(reg, code_id, v)
+    # Show the member photo whenever one exists, regardless of validity --
+    # see photo_png()'s docstring: staff need it precisely when a scan
+    # comes back red, to confirm who's actually standing there.
+    has_photo = img_store.exists(f"photo:{code_id}")
+    photo_url = f"{BASE_URL}/photo/{code_id}.png" if has_photo else None
     if v.reason == "unknown":
         return Response(_page(state, "This code is not registered. Do not trust it.",
-                              None, None, None, None), mimetype="text/html", status=404)
+                              None, None, None, None, photo_url), mimetype="text/html", status=404)
     if not v.ok:
         return Response(_page(state, "This credential is not currently valid. Trust withdrawn.",
-                              v.entity, None, v.status, vinfo), mimetype="text/html")
+                              v.entity, None, v.status, vinfo, photo_url), mimetype="text/html")
     return Response(_page(state, "This is a genuine, registry-verified credential.",
-                          v.entity, v.assurance, "; ".join(v.usage_modes), vinfo), mimetype="text/html")
+                          v.entity, v.assurance, "; ".join(v.usage_modes), vinfo, photo_url), mimetype="text/html")
 
 
 @app.get("/api/state/<code_id>")
@@ -437,13 +488,16 @@ def api_state(code_id):
     return jsonify(astate.build_signed_state(reg, code_id, v))
 
 
-def _page(state, sub, entity, assurance, detail, vinfo):
+def _page(state, sub, entity, assurance, detail, vinfo, photo_url=None):
     # SECURITY: escape() every user-derived field. entity, detail and the
     # verified-contact/method are free text that reached us from issuance;
     # this page is public (shown to every scanner), so an unescaped value is
     # stored XSS on the trust surface itself. `state` fields (color/label)
     # come from the fixed, internal _STATE_TABLE in authorization_state.py
     # -- never from user input -- so they're safe to interpolate directly.
+    # photo_url is server-built from BASE_URL + a code_id that Flask's own
+    # route already validated, never from free-text user input, so it's
+    # likewise safe to interpolate without escaping.
     rows = ""
     if entity:    rows += f"<tr><td>Entity</td><td><b>{escape(entity)}</b></td></tr>"
     if assurance: rows += f"<tr><td>Assurance</td><td>{escape(assurance)}</td></tr>"
@@ -457,9 +511,23 @@ def _page(state, sub, entity, assurance, detail, vinfo):
     icon = {"green": "\u2713", "blue": "\u2139", "yellow": "\u26a0",
             "orange": "\u26a0", "red": "\u26a0", "purple": "\u26a0", "black": "\u2715"}.get(color, "\u26a0")
     headline = state["label"]
+    # Photo shown prominently, ABOVE the status card -- staff should see the
+    # face first, then check whether the color matches who's in front of
+    # them. Deliberately shown for every status (see photo_png()'s
+    # docstring) -- a revoked/suspended person showing up is exactly when
+    # confirming identity matters most, not less.
+    photo_html = ""
+    if photo_url:
+        photo_html = (
+            f'<div style="text-align:center;margin-bottom:14px">'
+            f'<img src="{photo_url}" alt="Member photo" '
+            f'style="width:96px;height:96px;border-radius:50%;object-fit:cover;'
+            f'border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.15)"></div>'
+        )
     return f"""<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
 <title>QRL verification</title><body style="font-family:system-ui;margin:0;background:#f4f5f7">
 <div style="max-width:420px;margin:0 auto;padding:24px">
+{photo_html}
 <div style="background:{color_hex};color:#fff;border-radius:16px;padding:22px 20px;text-align:center">
 <div style="font-size:40px;line-height:1">{icon}</div>
 <div style="font-size:22px;font-weight:700;margin-top:6px">{headline}</div>

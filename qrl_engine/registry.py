@@ -189,23 +189,28 @@ class Registry:
         code (and app.py's dashboard, which reads reg._store directly)
         already expects.
 
-        NOTE on `authorized_actions` (added for the authorize protocol) and
+        NOTE on `authorized_actions` (added for the authorize protocol),
         `marketing_consent`/`marketing_consent_at` (added for the optional
-        promotional-contact opt-in): this READ path is safe against an
-        un-migrated Supabase project -- .get(..., default) means old rows
-        just come back with the field's safe default instead of raising.
-        The WRITE path is NOT automatically safe: _record_to_row() below
-        always includes these keys, and PostgREST rejects an upsert/insert
-        payload that names a column the table doesn't have. So issuing or
-        revoking ANY credential against a live Supabase project will start
-        failing the moment this code ships, unless these columns have
-        already been added first. Run this migration before deploying:
+        promotional-contact opt-in), and `owner_account_id` (added for the
+        billing system -- links an authorize-mode credential to the
+        IssuerAccount that must have an active subscription for it to
+        exist): this READ path is safe against an un-migrated Supabase
+        project -- .get(..., default) means old rows just come back with
+        the field's safe default instead of raising. The WRITE path is NOT
+        automatically safe: _record_to_row() below always includes these
+        keys, and PostgREST rejects an upsert/insert payload that names a
+        column the table doesn't have. So issuing or revoking ANY
+        credential against a live Supabase project will start failing the
+        moment this code ships, unless these columns have already been
+        added first. Run this migration before deploying:
             ALTER TABLE credentials
               ADD COLUMN IF NOT EXISTS authorized_actions jsonb DEFAULT '[]'::jsonb;
             ALTER TABLE credentials
               ADD COLUMN IF NOT EXISTS marketing_consent boolean DEFAULT false;
             ALTER TABLE credentials
               ADD COLUMN IF NOT EXISTS marketing_consent_at bigint DEFAULT NULL;
+            ALTER TABLE credentials
+              ADD COLUMN IF NOT EXISTS owner_account_id text DEFAULT NULL;
         (Not applied from this build environment -- Supabase's REST API is
         outside this sandbox's network allowlist, same limitation noted
         elsewhere in this repo. Confirmed only against the local-JSON path
@@ -218,6 +223,7 @@ class Registry:
             "authorized_actions": row.get("authorized_actions") or [],
             "marketing_consent": row.get("marketing_consent") or False,
             "marketing_consent_at": row.get("marketing_consent_at"),
+            "owner_account_id": row.get("owner_account_id"),
             "status": row["status"], "created": row["created"],
             "events": row["events"], "signature": row["signature"],
         }
@@ -231,6 +237,7 @@ class Registry:
             "authorized_actions": record.get("authorized_actions") or [],
             "marketing_consent": record.get("marketing_consent") or False,
             "marketing_consent_at": record.get("marketing_consent_at"),
+            "owner_account_id": record.get("owner_account_id"),
             "status": record["status"], "created": record["created"],
             "events": record["events"], "signature": record["signature"],
         }
@@ -255,7 +262,8 @@ class Registry:
 
     def issue(self, entity: str, destination: str, usage_modes: Optional[list] = None,
               assurance: str = "Authentic", verified: Optional[dict] = None, options: Optional[list] = None,
-              authorized_actions: Optional[list] = None, marketing_consent: bool = False) -> tuple[str, str, dict]:
+              authorized_actions: Optional[list] = None, marketing_consent: bool = False,
+              owner_account_id: Optional[str] = None) -> tuple[str, str, dict]:
         code_id = uuid.uuid4().hex[:12]
         record = {
             "id": code_id, "entity": entity, "destination": destination,
@@ -276,6 +284,15 @@ class Registry:
             # agent reads this field; nothing in this codebase acts on it.
             "marketing_consent": bool(marketing_consent),
             "marketing_consent_at": int(time.time()) if marketing_consent else None,
+            # Billing system (see accounts.py + QRL_Migration_Runbook.md
+            # Section 12): None for free-tier "verify" credentials -- those
+            # are never touched by billing, by design. Only set (and only
+            # meaningful) for "authorize"-mode (access-control) credentials,
+            # which require an owning IssuerAccount with an active
+            # subscription. app.py's issuance route is responsible for
+            # actually enforcing that requirement before calling issue();
+            # this field is just the link, not the enforcement.
+            "owner_account_id": owner_account_id,
             "status": "active", "created": int(time.time()),
             "events": [{"t": int(time.time()), "e": "issued"}],
         }
@@ -447,6 +464,45 @@ class Registry:
         record["signature"] = self._sign(record)
         self._persist_record(code_id)
         return True
+
+    def suspend_all_for_account(self, account_id: str, reason: str = "membership_lapsed") -> list:
+        """Billing system cascading suspend (see accounts.py and
+        QRL_Migration_Runbook.md Section 12): when an IssuerAccount's
+        subscription lapses, every ACTIVE authorize-mode (access-control)
+        credential it owns gets suspended -- like a gym keycard being
+        deactivated when membership lapses. Deliberately scoped to
+        "authorize" in usage_modes only: a free-tier "verify" credential
+        should never have owner_account_id set in the first place (nothing
+        in this codebase requires an account for free issuance), but this
+        extra check makes the free-tier/billing separation explicit and
+        enforced here too, not just assumed from upstream discipline.
+        Returns the list of code_ids actually suspended (already-suspended
+        or already-revoked credentials are left alone, not double-counted)."""
+        suspended = []
+        for code_id, record in self._store.items():
+            if (record.get("owner_account_id") == account_id
+                    and "authorize" in record.get("usage_modes", [])
+                    and record["status"] == "active"):
+                if self.suspend(code_id, reason=reason):
+                    suspended.append(code_id)
+        return suspended
+
+    def reinstate_all_for_account(self, account_id: str, reason: str = "membership_reactivated") -> list:
+        """Mirror of suspend_all_for_account(): when a lapsed subscription
+        is reactivated, every SUSPENDED authorize-mode credential owned by
+        that account is automatically reinstated (confirmed behavior,
+        2026-08-27 -- "like reactivating a gym keycard"). Credentials that
+        were REVOKED (not merely suspended) are never touched -- revocation
+        remains final regardless of billing status, same as reinstate()'s
+        existing rule."""
+        reinstated = []
+        for code_id, record in self._store.items():
+            if (record.get("owner_account_id") == account_id
+                    and "authorize" in record.get("usage_modes", [])
+                    and record["status"] == "suspended"):
+                if self.reinstate(code_id, reason=reason):
+                    reinstated.append(code_id)
+        return reinstated
 
     def resolve_url(self, code_id: str) -> str:
         return RESOLVER_BASE + code_id

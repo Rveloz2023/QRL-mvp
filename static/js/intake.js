@@ -22,12 +22,20 @@
   const authorizeActionsWrap = document.getElementById('authorizeActionsWrap');
   const authorizedActionsEl = document.getElementById('authorizedActions');
   const destinationEl = document.getElementById('destination');
+  const photoEl = document.getElementById('photo');
+  const photoLegend = document.getElementById('photoLegend');
+  const photoHint = document.getElementById('photoHint');
 
   let challengeId = null;
 
   modeAuthorizeEl.addEventListener('change', function () {
     authorizeActionsWrap.hidden = !modeAuthorizeEl.checked;
     if (!modeAuthorizeEl.checked) authorizedActionsEl.value = '';
+    // Member photo is OPTIONAL for every usage mode, including Authorize
+    // (reversed 2026-08-28 -- Access Control now behaves like Authenticate/
+    // Verify here: issuance always succeeds with or without a photo). If
+    // provided, it's still used to embed identity in the QR graphic --
+    // see app.py's use_cover_fit branch -- just never required.
   });
 
   function setStatus(el, msg, cls) {
@@ -124,6 +132,8 @@
     fd.append('marketing_consent', (marketingConsentEl && marketingConsentEl.checked) ? 'true' : 'false');
     const logoFile = document.getElementById('logo').files[0];
     if (logoFile) fd.append('logo', logoFile);
+    const photoFile = photoEl.files[0];
+    if (photoFile) fd.append('photo', photoFile);
 
     issueBtn.disabled = true;
     issueBtn.textContent = 'Issuing…';
@@ -139,6 +149,7 @@
         '<p>ID: <code class="small">' + data.id + '</code></p>' +
         '<p>Resolver: <a href="' + data.resolver_url + '" target="_blank" rel="noopener">' + data.resolver_url + '</a></p>' +
         '<img src="' + data.image_url + '" alt="QRL code">' +
+        (data.has_photo ? '<p style="color:#0a7d33;font-size:13px">&#10003; Member photo captured -- will display on the scan page.</p>' : '') +
         '</div>';
     } catch (e) {
       resultEl.className = 'err';

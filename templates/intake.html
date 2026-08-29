@@ -48,7 +48,8 @@
       <input type="text" id="entity" maxlength="120" required autocomplete="organization">
 
       <label for="contact">Contact for identity verification (Cell Phone)</label>
-      <input type="text" id="contact" maxlength="200" required autocomplete="email">
+      <input type="text" id="contact" maxlength="200" required autocomplete="tel" placeholder="+1-xxx-xxx-xxxx">
+      <p class="hint">Format: +1-xxx-xxx-xxxx</p>
     </fieldset>
 
     <fieldset>
@@ -103,7 +104,13 @@
     </fieldset>
 
     <fieldset>
-      <legend>7 &middot; Consent</legend>
+      <legend id="photoLegend">7 &middot; Member Photo (optional)</legend>
+      <input type="file" id="photo" accept="image/png,image/jpeg">
+      <p class="hint" id="photoHint">PNG or JPEG only, 5MB max. If provided, replaces the logo in the QR graphic (useful for Access Control credentials, so staff can visually confirm identity) -- never required.</p>
+    </fieldset>
+
+    <fieldset>
+      <legend>8 &middot; Consent</legend>
       <label class="checkline">
         <input type="checkbox" id="consent" required>
         I confirm I am authorized to register this entity and I agree to the QRL terms and disclaimer.
@@ -111,7 +118,7 @@
     </fieldset>
 
     <fieldset>
-      <legend>8 &middot; Marketing (optional)</legend>
+      <legend>9 &middot; Marketing (optional)</legend>
       <label class="checkline">
         <input type="checkbox" id="marketingConsent">
         Optional: I would like to receive promotional materials about QRL-Solutions services via the phone/email provided above. This is not required to issue your QRL.

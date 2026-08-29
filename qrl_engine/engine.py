@@ -80,14 +80,70 @@ def _navy_finders(img, n, color=NAVY):
 
 
 def _overlay_logo(qr_img, logo_img, coverage):
+    """Places the customer logo in the center of the QR code.
+
+    IMPORTANT: preserves the logo's original aspect ratio. Regardless of the
+    input logo's dimensions or shape (wide rectangle, tall rectangle,
+    non-square of any kind), it is scaled to FIT WITHIN the designated
+    square region (a "contain" fit) rather than being force-stretched to
+    fill that square exactly. Before this fix, .resize((size, size)) forced
+    every logo into a perfect square, distorting anything that wasn't
+    already square. A square logo is unaffected by this fix either way,
+    since fitting a square within a square needs no aspect-ratio
+    adjustment -- only non-square logos actually change behavior."""
     qr_w, qr_h = qr_img.size
     size = max(1, int(qr_w * coverage))
-    logo = logo_img.convert("RGBA").resize((size, size))
+    logo = logo_img.convert("RGBA")
+    logo.thumbnail((size, size), Image.LANCZOS)  # contain-fit; preserves aspect ratio
+    lw, lh = logo.size
     pad = int(size * 1.18)
     bg = Image.new("RGBA", (pad, pad), (255, 255, 255, 255))
-    bg.paste(logo, ((pad-size)//2, (pad-size)//2), logo)
+    # Center the (possibly non-square) logo within the square white pad area.
+    bg.paste(logo, ((pad - lw) // 2, (pad - lh) // 2), logo)
     out = qr_img.convert("RGBA")
     out.paste(bg, ((qr_w-pad)//2, (qr_h-pad)//2), bg)
+    return out.convert("RGB")
+
+
+def _overlay_photo(qr_img, photo_img, coverage):
+    """Places a member's identity photo in the center of the QR code.
+
+    Deliberately uses "cover" fit -- the OPPOSITE of _overlay_logo()'s
+    "contain" fit -- crops the photo to completely fill the designated
+    square region, with zero empty margin/padding on any side, rather than
+    letterboxing a non-square photo the way a business logo is handled.
+    This is the correct choice specifically for a face: a person is
+    usually centered in their own photo, so cropping the edges (e.g. a
+    wide photo loses some background on left/right) is fine and even
+    desirable -- unlike a business logo, where losing any part of the
+    design would be a real problem. Never stretches/distorts the photo
+    either way -- cropping, not squashing, is how the aspect ratio
+    mismatch gets resolved here.
+
+    2026-08-28: added specifically so a member's photo -- not just the
+    business logo -- can be embedded directly in the QR graphic itself for
+    authorize-mode (access-control) credentials, per Rafael's explicit
+    request that the photo fill the whole designated space with no
+    surrounding margin."""
+    qr_w, qr_h = qr_img.size
+    size = max(1, int(qr_w * coverage))
+    photo = photo_img.convert("RGBA")
+    pw, ph = photo.size
+    # Scale up (never down-then-up) so the SHORTER side exactly matches
+    # `size`, then center-crop the longer side down to `size` too -- this
+    # is the standard "cover" algorithm: guarantees the full size x size
+    # square is filled with real photo content, no transparent/white gaps.
+    scale = size / min(pw, ph)
+    scaled = photo.resize((max(1, round(pw * scale)), max(1, round(ph * scale))), Image.LANCZOS)
+    sw, sh = scaled.size
+    left = (sw - size) // 2
+    top = (sh - size) // 2
+    cropped = scaled.crop((left, top, left + size, top + size))
+    pad = int(size * 1.18)
+    bg = Image.new("RGBA", (pad, pad), (255, 255, 255, 255))
+    bg.paste(cropped, ((pad - size) // 2, (pad - size) // 2), cropped)
+    out = qr_img.convert("RGBA")
+    out.paste(bg, ((qr_w - pad) // 2, (qr_h - pad) // 2), bg)
     return out.convert("RGB")
 
 
@@ -132,7 +188,16 @@ def _stress_decode(img, payload) -> bool:
 
 
 def generate_qrl(payload, logo=None, target_coverage=HOUSE_COVERAGE,
-                 brand_finders=HOUSE_FINDERS, robust=True):
+                 brand_finders=HOUSE_FINDERS, robust=True, use_cover_fit=False):
+    """use_cover_fit=True switches from _overlay_logo()'s contain-fit
+    (preserves the whole image, adds padding if not square -- correct for
+    a business logo, where losing part of the design would be wrong) to
+    _overlay_photo()'s cover-fit (crops to completely fill the space, no
+    padding -- correct for a member's face, where centered cropping is
+    fine and a better visual result than white padding around a person's
+    photo). Same verification-gate loop either way; only the overlay
+    function differs."""
+    overlay_fn = _overlay_photo if use_cover_fit else _overlay_logo
     attempts = 0
 
     if logo is None:
@@ -151,7 +216,7 @@ def generate_qrl(payload, logo=None, target_coverage=HOUSE_COVERAGE,
             base = _navy_finders(base, n)
         last_ok, last_cov = None, 0.0
         for cov in [c/100 for c in range(6, 60, 2)]:
-            cand = _overlay_logo(base, logo, cov)
+            cand = overlay_fn(base, logo, cov)
             attempts += 1
             clean_ok = _dual_decode_ok(cand, payload)            # the gate: BOTH decoders must agree
             robust_ok = (not robust) or (_stress_decode(cand, payload) if clean_ok else False)

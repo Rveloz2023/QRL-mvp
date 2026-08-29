@@ -18,3 +18,4 @@ dist/
 .env
 .env.local
 .env.production.local
+images.json

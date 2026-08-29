@@ -31,6 +31,23 @@ comment on table public.credentials is
 alter table public.credentials add column if not exists marketing_consent boolean not null default false;
 alter table public.credentials add column if not exists marketing_consent_at bigint;
 
+-- ============================ images ============================
+-- Persistent storage for QR-with-logo images and (once built) member
+-- identity photos, keyed by a namespaced string (e.g. "qr:<code_id>",
+-- "photo:<code_id>") so multiple image kinds can share this table without
+-- collision. Replaces a prior in-memory-only dict in app.py that lost
+-- every image on restart and never shared data across multiple Cloud Run
+-- instances. See qrl_engine/image_store.py.
+create table if not exists public.images (
+  image_key   text primary key,
+  data_base64 text,  -- NULL after a soft-delete (see ImageStore.delete())
+  updated_at  timestamptz not null default now()
+);
+comment on table public.images is
+  'Persistent QR/member-photo image storage, base64-encoded, keyed by a namespaced string.';
+alter table public.images enable row level security;
+revoke all on public.images from anon, authenticated;
+
 -- ============================ scan_events ============================
 create table if not exists public.scan_events (
   event_id   bigint generated always as identity primary key,

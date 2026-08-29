@@ -13,6 +13,7 @@ Run: PYTHONPATH=. python -m pytest tests/test_protocols.py -v
 """
 from __future__ import annotations
 
+import io
 import re
 import time
 
