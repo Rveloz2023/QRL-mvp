@@ -22,10 +22,15 @@ of image without collision.
 from __future__ import annotations
 
 import base64
+import logging
 from typing import Optional
+
+import requests
 
 from . import supabase_store
 from . import security
+
+_log = logging.getLogger(__name__)
 
 
 class ImageStore:
@@ -37,14 +42,57 @@ class ImageStore:
 
     def _load_store(self) -> dict:
         if self._use_supabase:
-            rows = supabase_store.select_all("images")
-            return {row["image_key"]: row["data_base64"] for row in rows}
+            try:
+                rows = supabase_store.select_all("images")
+                return {row["image_key"]: row["data_base64"] for row in rows}
+            except requests.exceptions.HTTPError as e:
+                # A missing 'images' table (schema migration not yet applied
+                # to this Supabase project) must NOT crash the entire app on
+                # startup -- this happened for real on 2026-08-29: every
+                # gunicorn worker crash-looped and the whole site went down
+                # (Service Unavailable) because this constructor runs at
+                # app.py's module level, before any request is even served.
+                # Degrade gracefully instead: log loudly so it's not
+                # silently ignored, and start with an empty store. Once the
+                # migration is applied (ALTER/CREATE via schema.sql), a
+                # normal restart picks it up correctly -- nothing else
+                # changes. Only swallow 404 specifically; any other HTTP
+                # error (401 wrong key, 500 Supabase outage, etc.) still
+                # raises, since those indicate a real problem worth
+                # crash-looping loudly over, not silently degrading past.
+                if e.response is not None and e.response.status_code == 404:
+                    _log.warning(
+                        "ImageStore: 'images' table not found in Supabase (404) -- "
+                        "starting with an EMPTY image store instead of crashing. "
+                        "Run supabase/schema.sql (e.g. via run_schema.py) against "
+                        "this project to fix this properly; until then, QR/photo "
+                        "images will not persist across restarts."
+                    )
+                    return {}
+                raise
         return security.load_encrypted_json(self.store_path, self.key_path, default={})
 
     def _persist_key(self, key: str) -> None:
         if self._use_supabase:
-            supabase_store.upsert("images", {"image_key": key, "data_base64": self._store[key]},
-                                   on_conflict="image_key")
+            try:
+                supabase_store.upsert("images", {"image_key": key, "data_base64": self._store[key]},
+                                       on_conflict="image_key")
+            except requests.exceptions.HTTPError as e:
+                # Same rationale as _load_store()'s 404 handling: don't fail
+                # an entire issuance request just because the images table
+                # migration hasn't been applied yet. The image simply won't
+                # persist to Supabase this time (it stays in this process's
+                # in-memory self._store for its own lifetime, so it still
+                # works until the next restart) -- degraded, not broken.
+                if e.response is not None and e.response.status_code == 404:
+                    _log.warning(
+                        "ImageStore: could not persist image '%s' -- 'images' table "
+                        "not found in Supabase (404). Run supabase/schema.sql to fix "
+                        "this properly; this image will not survive a restart until then.",
+                        key,
+                    )
+                    return
+                raise
         else:
             security.save_encrypted_json(self.store_path, self.key_path, self._store)
 
